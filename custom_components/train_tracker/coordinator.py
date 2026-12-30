@@ -59,6 +59,7 @@ from .const import (
     DOMAIN,
     LOCK_CONFIRMED,
     POLL_ACTIVE_SEC,
+    POLL_AWAITING_PLATFORM_SEC,
     POLL_COMMUTE_WINDOW_SEC,
     POLL_IDLE_SEC,
     STATE_AWAITING_CONFIRMATION,
@@ -174,6 +175,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         self.homebound_rec: RouteRecommendation | None = None
         self.outbound_rec: RouteRecommendation | None = None
+        self._last_board_fetch: datetime | None = None
         self._unsub_listeners: list[CALLBACK_TYPE] = []
 
         super().__init__(
@@ -302,9 +304,16 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         events: list[NotificationEvent] = []
 
         try:
-            # Fetch outbound (morning) and homebound (evening) boards as relevant,
-            # or both on first refresh so the sidebar panel is always populated.
-            fetch_outbound = (
+            # During 20s platform-allocation fast polling for a locked train, throttle full
+            # 5-board corridor refreshes to ~55s when Service Details (RID) is available.
+            skip_boards = (
+                self.engine.state.status == STATE_TRACKING
+                and self.client.has_service_details_key
+                and self._last_board_fetch is not None
+                and (now - self._last_board_fetch) < timedelta(seconds=55)
+            )
+
+            fetch_outbound = not skip_boards and (
                 self.outbound_rec is None
                 or self._in_morning_window(now)
                 or (
@@ -312,7 +321,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     and self.engine.state.direction == DIRECTION_OUTBOUND
                 )
             )
-            fetch_homebound = (
+            fetch_homebound = not skip_boards and (
                 self.homebound_rec is None
                 or self._in_evening_window(now)
                 or self.engine.state.status in (STATE_AWAITING_CONFIRMATION, STATE_TRACKING)
@@ -325,6 +334,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 tasks[DIRECTION_HOMEBOUND] = self._async_fetch_corridor(DIRECTION_HOMEBOUND, now)
 
             if tasks:
+                self._last_board_fetch = now
                 results = await asyncio.gather(*tasks.values(), return_exceptions=True)
                 for key, res in zip(tasks.keys(), results, strict=True):
                     if isinstance(res, Exception):
@@ -527,8 +537,22 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         return service
 
+    def _is_awaiting_platform(self) -> bool:
+        """Return True when waiting for a departure platform to be allocated."""
+        st = self.engine.state
+        if st.status == STATE_TRACKING and st.active_service:
+            origin_cp = st.active_service.calling_point(st.active_service.board_crs)
+            origin_passed = origin_cp.has_passed if origin_cp else False
+            if not origin_passed and not st.active_service.platform:
+                return True
+        if st.status == STATE_AWAITING_CONFIRMATION:
+            return any(not opt.leg1.platform for opt in st.prompted_options)
+        return False
+
     def _adjust_poll_interval(self, now: datetime) -> None:
-        if self.engine.state.status in (STATE_AWAITING_CONFIRMATION, STATE_TRACKING):
+        if self._is_awaiting_platform():
+            target = POLL_AWAITING_PLATFORM_SEC
+        elif self.engine.state.status in (STATE_AWAITING_CONFIRMATION, STATE_TRACKING):
             target = POLL_ACTIVE_SEC
         elif self._in_morning_window(now) or self._in_evening_window(now):
             target = POLL_COMMUTE_WINDOW_SEC

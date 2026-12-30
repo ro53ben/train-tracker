@@ -63,7 +63,8 @@ DEFAULT_EVENING_END_HOUR = 23
 # Polling intervals (seconds)
 POLL_IDLE_SEC = 300  # 5 min when idle outside commute windows
 POLL_COMMUTE_WINDOW_SEC = 120  # 2 min during morning/evening commute windows
-POLL_ACTIVE_SEC = 60  # 1 min when approaching, awaiting confirmation, or tracking
+POLL_ACTIVE_SEC = 60  # 1 min when tracking a train with known platform / in flight
+POLL_AWAITING_PLATFORM_SEC = 20  # 20s fast poll while waiting for departure platform allocation
 
 # Direction identifiers
 DIRECTION_HOMEBOUND = "homebound"  # WAT -> ASN (via WYB or VIR)

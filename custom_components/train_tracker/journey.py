@@ -153,8 +153,36 @@ class JourneyEngine:
             self._log_event(now, "commuter", f"Prompted approaching {self.work_station}")
             return events
 
-        # 2. Awaiting confirmation -> Timeout + departed station -> GPS auto-guess
+        # 2. Awaiting confirmation -> Check for newly allocated platforms OR timeout GPS guess
         if self.state.status == STATE_AWAITING_CONFIRMATION and self.state.prompted_at:
+            fresh_by_sid = {o.leg1.service_id: o for o in homebound_options}
+            for prompted_opt in self.state.prompted_options:
+                fresh = fresh_by_sid.get(prompted_opt.leg1.service_id)
+                if (
+                    fresh is not None
+                    and prompted_opt.leg1.platform is None
+                    and fresh.leg1.platform
+                ):
+                    prompted_opt.leg1.platform = fresh.leg1.platform
+                    dep = prompted_opt.leg1.std or prompted_opt.leg1.effective_departure or "?"
+                    msg = (
+                        f"Platform {fresh.leg1.platform} allocated for the {dep} "
+                        f"{prompted_opt.route_label} "
+                        f"(due {station_name(self.state.destination_crs)} "
+                        f"{prompted_opt.destination_arrival or '?'})."
+                    )
+                    events.append(
+                        NotificationEvent(
+                            recipient="commuter",
+                            kind="platform_allocated",
+                            title=f"Platform {fresh.leg1.platform} — {dep} Train",
+                            message=msg,
+                            tag=f"train_tracker_plat_{prompted_opt.leg1.service_id}",
+                            options=self.state.prompted_options,
+                        )
+                    )
+                    self._log_event(now, "commuter", msg)
+
             elapsed = now - self.state.prompted_at
             departed = has_departed_station(self._gps_history, self.work_station)
             timed_out = elapsed >= timedelta(minutes=self.response_timeout_min)
@@ -213,6 +241,9 @@ class JourneyEngine:
         self.state.last_notified_delay_reason = self.state.delay_reason
         self.state.last_connection_alert = None
         self.state.last_platform_notified = option.leg1.platform
+        self.state.last_connecting_platform_notified = (
+            option.leg2.platform if option.leg2 else None
+        )
 
         self._update_next_and_passed_stops(option.leg1)
 
@@ -313,31 +344,43 @@ class JourneyEngine:
 
         self._update_next_and_passed_stops(updated_active)
 
-        # 1. Platform change alert to commuter (before train departs origin)
+        # 1. Platform allocation & platform change alerts (before train departs boarding station)
         origin_cp = updated_active.calling_point(updated_active.board_crs)
         origin_passed = origin_cp.has_passed if origin_cp else False
-        if (
-            not origin_passed
-            and updated_active.platform
-            and self.state.last_platform_notified
-            and updated_active.platform != self.state.last_platform_notified
-        ):
-            msg = (
-                f"Platform change for your {updated_active.std} train: "
-                f"now Platform {updated_active.platform} "
-                f"(was {self.state.last_platform_notified})."
-            )
-            events.append(
-                NotificationEvent(
-                    recipient="commuter",
-                    kind="platform_change",
-                    title="Platform Change",
-                    message=msg,
-                    tag="train_tracker_platform",
+        if not origin_passed and updated_active.platform:
+            if self.state.last_platform_notified is None:
+                board_name = station_name(updated_active.board_crs or self.work_station)
+                msg = (
+                    f"Platform {updated_active.platform} allocated for your "
+                    f"{updated_active.std} from {board_name} to "
+                    f"{updated_active.destination_name} ({updated_active.status_text})."
                 )
-            )
-            self._log_event(ts, "commuter", msg)
-        if updated_active.platform:
+                events.append(
+                    NotificationEvent(
+                        recipient="commuter",
+                        kind="platform_allocated",
+                        title=f"Platform {updated_active.platform} — {updated_active.std} Train",
+                        message=msg,
+                        tag="train_tracker_platform",
+                    )
+                )
+                self._log_event(ts, "commuter", msg)
+            elif updated_active.platform != self.state.last_platform_notified:
+                msg = (
+                    f"Platform change for your {updated_active.std} train: "
+                    f"now Platform {updated_active.platform} "
+                    f"(was {self.state.last_platform_notified})."
+                )
+                events.append(
+                    NotificationEvent(
+                        recipient="commuter",
+                        kind="platform_change",
+                        title=f"Platform {updated_active.platform} (Changed)",
+                        message=msg,
+                        tag="train_tracker_platform",
+                    )
+                )
+                self._log_event(ts, "commuter", msg)
             self.state.last_platform_notified = updated_active.platform
 
         # 2. Update ETAs and connection margin
@@ -353,6 +396,46 @@ class JourneyEngine:
                 )
 
             conn_svc = self.state.connecting_service
+            if conn_svc.platform:
+                if self.state.last_connecting_platform_notified is None:
+                    c_msg = (
+                        f"Platform {conn_svc.platform} allocated at "
+                        f"{station_name(interchange_crs)} for your {conn_svc.std} connection."
+                    )
+                    events.append(
+                        NotificationEvent(
+                            recipient="commuter",
+                            kind="platform_allocated",
+                            title=(
+                                f"Platform {conn_svc.platform} at "
+                                f"{station_name(interchange_crs)}"
+                            ),
+                            message=c_msg,
+                            tag="train_tracker_conn_platform",
+                        )
+                    )
+                    self._log_event(ts, "commuter", c_msg)
+                elif conn_svc.platform != self.state.last_connecting_platform_notified:
+                    c_msg = (
+                        f"Platform change at {station_name(interchange_crs)}: "
+                        f"{conn_svc.std} connection is now Platform {conn_svc.platform} "
+                        f"(was {self.state.last_connecting_platform_notified})."
+                    )
+                    events.append(
+                        NotificationEvent(
+                            recipient="commuter",
+                            kind="platform_change",
+                            title=(
+                                f"Platform {conn_svc.platform} at "
+                                f"{station_name(interchange_crs)} (Changed)"
+                            ),
+                            message=c_msg,
+                            tag="train_tracker_conn_platform",
+                        )
+                    )
+                    self._log_event(ts, "commuter", c_msg)
+                self.state.last_connecting_platform_notified = conn_svc.platform
+
             margin_sec, conn_status, _ = evaluate_connection(
                 self.state.eta_interchange,
                 conn_svc.effective_departure,
@@ -402,7 +485,9 @@ class JourneyEngine:
                 self.state.active_leg_index = 2
                 self.state.active_service = conn_svc
                 self.state.connecting_service = None
-                self.state.last_platform_notified = conn_svc.platform
+                self.state.last_platform_notified = (
+                    self.state.last_connecting_platform_notified or conn_svc.platform
+                )
                 self._update_next_and_passed_stops(conn_svc)
         else:
             # Single-leg or currently on Leg 2

@@ -363,7 +363,13 @@ class TrainTrackerPanel extends HTMLElement {
                 data-select-option="${this._escape(opt.option_id)}"
                 ${isLocked ? "disabled" : ""}
               >
-                ${isLocked ? "Tracking this train" : "I'm on this train"}
+                ${
+                  isLocked
+                    ? "Tracking this train"
+                    : leg1.platform
+                    ? "I'm on this train"
+                    : "Track & Alert Platform"
+                }
               </button>
             </div>
           </div>

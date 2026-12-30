@@ -222,3 +222,113 @@ def test_action_ids_are_scoped_per_commuter_entry() -> None:
     assert parse_action_id(frazer_act, "entry_frazer") == ACTION_NOT_TRAVELLING
     assert parse_action_id(frazer_act, "entry_ben") is None
 
+
+def test_platform_allocated_and_changed_alerts_for_leg1_and_leg2() -> None:
+    engine = JourneyEngine()
+    opt = _make_homebound_option()
+    # Both Leg 1 and Leg 2 start as Plat TBC (None)
+    opt.leg1.platform = None
+    assert opt.leg2 is not None
+    opt.leg2.platform = None
+
+    engine.lock_option(opt, direction=DIRECTION_HOMEBOUND, now=datetime(2026, 5, 4, 17, 10))
+    assert engine.state.last_platform_notified is None
+    assert engine.state.last_connecting_platform_notified is None
+
+    # 1. Leg 1 platform allocated (Plat 12) + Leg 2 platform allocated (Plat 1)
+    leg1_with_plat = TrainService(
+        service_id=opt.leg1.service_id,
+        origin_crs="WAT",
+        origin_name="London Waterloo",
+        destination_crs="BSK",
+        destination_name="Basingstoke",
+        std="17:20",
+        etd="On time",
+        platform="12",
+        board_crs="WAT",
+        calling_points=opt.leg1.calling_points,
+    )
+    leg2_with_plat = TrainService(
+        service_id=opt.leg2.service_id,
+        origin_crs="WYB",
+        origin_name="Weybridge",
+        destination_crs="WAT",
+        destination_name="London Waterloo",
+        std="17:51",
+        etd="On time",
+        platform="1",
+        board_crs="WYB",
+        calling_points=opt.leg2.calling_points,
+    )
+
+    events = engine.update_active_service(
+        leg1_with_plat,
+        updated_connecting=leg2_with_plat,
+        now=datetime(2026, 5, 4, 17, 12),
+    )
+    plat_events = [e for e in events if e.kind == "platform_allocated"]
+    assert len(plat_events) == 2
+    assert any("Platform 12" in e.title for e in plat_events)
+    assert any("Platform 1 at Weybridge" in e.title for e in plat_events)
+
+    # 2. Same platforms on next poll -> no duplicate alerts
+    assert (
+        engine.update_active_service(
+            leg1_with_plat,
+            updated_connecting=leg2_with_plat,
+            now=datetime(2026, 5, 4, 17, 13),
+        )
+        == []
+    )
+
+    # 3. Last-minute platform alteration at Waterloo (12 -> 14) before departure
+    leg1_changed = TrainService(
+        service_id=opt.leg1.service_id,
+        origin_crs="WAT",
+        origin_name="London Waterloo",
+        destination_crs="BSK",
+        destination_name="Basingstoke",
+        std="17:20",
+        etd="On time",
+        platform="14",
+        board_crs="WAT",
+        calling_points=opt.leg1.calling_points,
+    )
+    chg_events = engine.update_active_service(
+        leg1_changed,
+        updated_connecting=leg2_with_plat,
+        now=datetime(2026, 5, 4, 17, 15),
+    )
+    assert any(e.kind == "platform_change" and "Platform 14" in e.title for e in chg_events)
+
+
+def test_platform_allocated_while_awaiting_confirmation_notifies_immediately() -> None:
+    engine = JourneyEngine()
+    opt_tbc = _make_homebound_option()
+    opt_tbc.leg1.platform = None
+
+    _, wat_lat, wat_lon = STATIONS["WAT"]
+    engine.record_gps_fix(GpsFix(wat_lat, wat_lon, datetime(2026, 5, 4, 17, 10)))
+
+    # Initial prompt at Waterloo while Plat TBC
+    events = engine.evaluate_approach_and_timeout(
+        now=datetime(2026, 5, 4, 17, 10),
+        in_evening_window=True,
+        homebound_options=[opt_tbc],
+    )
+    assert len(events) == 1 and events[0].kind == "prompt"
+
+    # Next poll: Darwin allocates Platform 12 while commuter is still on concourse
+    opt_allocated = _make_homebound_option()
+    opt_allocated.leg1.platform = "12"
+    alloc_events = engine.evaluate_approach_and_timeout(
+        now=datetime(2026, 5, 4, 17, 11),
+        in_evening_window=True,
+        homebound_options=[opt_allocated],
+    )
+    assert len(alloc_events) == 1
+    assert alloc_events[0].kind == "platform_allocated"
+    assert "Platform 12" in alloc_events[0].title
+    assert len(alloc_events[0].options) == 1
+
+

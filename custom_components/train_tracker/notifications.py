@@ -71,6 +71,13 @@ class NotificationDispatcher:
             "url": f"/{PANEL_URL_PATH}",
         }
 
+        if event.kind in ("platform_allocated", "platform_change", "connection_risk"):
+            data_payload["ttl"] = 0
+            data_payload["priority"] = "high"
+            data_payload["channel"] = "Train Tracker Alerts"
+            data_payload["importance"] = "high"
+            data_payload["push"] = {"interruption-level": "time-sensitive"}
+
         actions = self._build_actions(event)
         if actions:
             data_payload["actions"] = actions
@@ -98,7 +105,7 @@ class NotificationDispatcher:
 
     def _build_actions(self, event: NotificationEvent) -> list[dict[str, str]]:
         """Build HA Companion App actionable buttons scoped to this commuter entry."""
-        if event.kind == "prompt":
+        if event.kind == "prompt" or (event.kind == "platform_allocated" and event.options):
             actions: list[dict[str, str]] = []
             for idx, opt in enumerate(event.options[:2]):
                 dep = opt.leg1.effective_departure or opt.leg1.std or "?"

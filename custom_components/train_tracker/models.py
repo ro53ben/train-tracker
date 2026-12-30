@@ -238,6 +238,7 @@ class JourneyState:
     last_notified_delay_reason: str | None = None
     last_connection_alert: str | None = None
     last_platform_notified: str | None = None
+    last_connecting_platform_notified: str | None = None
     notification_log: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
