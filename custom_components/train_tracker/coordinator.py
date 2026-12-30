@@ -39,6 +39,7 @@ from .const import (
     CONF_RESPONSE_TIMEOUT_MIN,
     CONF_SERVICE_DETAILS_API_KEY,
     CONF_SERVICE_DETAILS_URL,
+    CONF_SHORT_FORM_COACHES,
     CONF_TRACKER_ENTITY,
     CONF_WORK_STATION,
     DEFAULT_APPROACH_RADIUS_M,
@@ -54,6 +55,7 @@ from .const import (
     DEFAULT_MORNING_START_HOUR,
     DEFAULT_RESPONSE_TIMEOUT_MIN,
     DEFAULT_SERVICE_DETAILS_URL,
+    DEFAULT_SHORT_FORM_COACHES,
     DEFAULT_WORK_STATION,
     DIRECTION_HOMEBOUND,
     DIRECTION_OUTBOUND,
@@ -134,6 +136,9 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.tracker_entity: str = cfg.get(CONF_TRACKER_ENTITY, "")
         self.min_change_sec: int = int(cfg.get(CONF_MIN_CHANGE_SEC, DEFAULT_MIN_CHANGE_SEC))
         self.door_close_sec: int = int(cfg.get(CONF_DOOR_CLOSE_SEC, DEFAULT_DOOR_CLOSE_SEC))
+        self.short_form_coaches: int = int(
+            cfg.get(CONF_SHORT_FORM_COACHES, DEFAULT_SHORT_FORM_COACHES)
+        )
         self.morning_start_hour: int = int(
             cfg.get(CONF_MORNING_START_HOUR, DEFAULT_MORNING_START_HOUR)
         )
@@ -166,6 +171,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             min_change_sec=self.min_change_sec,
             door_close_sec=self.door_close_sec,
             delay_alert_min=int(cfg.get(CONF_DELAY_ALERT_MIN, DEFAULT_DELAY_ALERT_MIN)),
+            short_form_coaches=self.short_form_coaches,
         )
 
         self.notifier = NotificationDispatcher(
@@ -421,6 +427,22 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
             )
 
+            # Prior short-formed service warnings during active commute windows
+            if self._in_morning_window(now) and self.outbound_rec:
+                events.extend(
+                    self.engine.evaluate_corridor_short_formations(
+                        self.outbound_rec.options,
+                        now=now,
+                    )
+                )
+            if self._in_evening_window(now) and self.homebound_rec:
+                events.extend(
+                    self.engine.evaluate_corridor_short_formations(
+                        self.homebound_rec.options,
+                        now=now,
+                    )
+                )
+
             if events:
                 await self.notifier.async_dispatch_all(events)
 
@@ -510,6 +532,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 sta=cand.sta,
                 eta=cand.eta,
                 platform=service.platform,
+                coaches=cand.coaches or service.coaches,
                 operator=cand.operator or service.operator,
                 rsid=cand.rsid or service.rsid,
                 is_cancelled=cand.is_cancelled,
@@ -613,6 +636,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "primary_via_name": station_name(self.primary_via) if self.primary_via else "",
                 "fallback_via": self.fallback_via,
                 "fallback_via_name": station_name(self.fallback_via) if self.fallback_via else "",
+                "short_form_coaches": self.short_form_coaches,
                 "has_service_details_key": self.client.has_service_details_key,
             },
         }

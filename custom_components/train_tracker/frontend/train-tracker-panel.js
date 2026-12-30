@@ -146,6 +146,15 @@ class TrainTrackerPanel extends HTMLElement {
       .replace(/"/g, "&quot;");
   }
 
+  _coachPill(coaches) {
+    if (!coaches || coaches <= 0) return "";
+    const shortMax = this._state?.config?.short_form_coaches ?? 5;
+    if (coaches <= shortMax) {
+      return `<span class="badge badge-danger">${this._escape(coaches)} coaches • Short</span>`;
+    }
+    return `<span class="badge badge-muted">${this._escape(coaches)} coaches</span>`;
+  }
+
   _renderActiveJourney(journey) {
     if (!journey || (journey.status !== "tracking" && journey.status !== "arrived")) {
       return "";
@@ -162,6 +171,17 @@ class TrainTrackerPanel extends HTMLElement {
       journey.delay_minutes > 0
         ? `<span class="badge badge-danger">+${journey.delay_minutes}m late</span>`
         : `<span class="badge badge-ok">On time</span>`;
+
+    const lastLateSec = journey.last_passed_lateness_sec;
+    const lastLateText = journey.last_passed_lateness_text || "";
+    const lastPassedTime = journey.last_passed_stop_time || "";
+    const lastSubParts = [lastPassedTime, lastLateText].filter(Boolean);
+    const lastSubCls =
+      lastLateSec == null
+        ? ""
+        : lastLateSec >= 60
+        ? "status-warn"
+        : "status-ok";
 
     const callingPoints = (svc?.calling_points || [])
       .map((cp) => {
@@ -192,6 +212,7 @@ class TrainTrackerPanel extends HTMLElement {
           journey.destination_crs
         )}
             ${conn.platform ? `<span class="plat-pill">Plat ${this._escape(conn.platform)}</span>` : ""}
+            ${this._coachPill(conn.coaches)}
           </div>
           <div>${this._connBadge(
             journey.connection_status,
@@ -214,6 +235,7 @@ class TrainTrackerPanel extends HTMLElement {
                   ? `<span class="plat-pill">Plat ${this._escape(svc.platform)}</span>`
                   : ""
               }
+              ${this._coachPill(svc?.coaches)}
             </h2>
           </div>
           <div class="badges">
@@ -235,6 +257,11 @@ class TrainTrackerPanel extends HTMLElement {
           <div class="kpi">
             <span class="kpi-label">Last Passed</span>
             <span class="kpi-value">${this._escape(journey.last_passed_stop_name || "Not departed")}</span>
+            ${
+              lastSubParts.length
+                ? `<span class="kpi-sub ${lastSubCls}">${this._escape(lastSubParts.join(" • "))}</span>`
+                : ""
+            }
           </div>
         </div>
 

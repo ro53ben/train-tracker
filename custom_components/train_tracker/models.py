@@ -8,6 +8,7 @@ from typing import Any
 
 from .const import (
     CONN_DIRECT,
+    DEFAULT_SHORT_FORM_COACHES,
     DIRECTION_HOMEBOUND,
     LOCK_NONE,
     STATE_ARRIVED,
@@ -24,6 +25,7 @@ class CallingPoint:
     st: str | None = None  # Scheduled time "HH:MM"
     et: str | None = None  # Estimated time "HH:MM" or "On time" / "Delayed" / "Cancelled"
     at: str | None = None  # Actual time "HH:MM" or "On time" / "Cancelled"
+    lateness_sec: int | None = None  # Signed seconds vs schedule (+141 => +02:21 late)
     is_cancelled: bool = False
     is_previous: bool = False  # True if already passed (from previousCallingPoints)
 
@@ -49,6 +51,7 @@ class CallingPoint:
             "st": self.st,
             "et": self.et,
             "at": self.at,
+            "lateness_sec": self.lateness_sec,
             "effective_time": self.effective_time_str,
             "is_cancelled": self.is_cancelled,
             "is_previous": self.is_previous,
@@ -57,12 +60,15 @@ class CallingPoint:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> CallingPoint:
+        raw_late = data.get("lateness_sec")
+        lateness_sec = int(raw_late) if isinstance(raw_late, int) else None
         return cls(
             crs=str(data.get("crs") or ""),
             location_name=str(data.get("location_name") or ""),
             st=data.get("st"),
             et=data.get("et"),
             at=data.get("at"),
+            lateness_sec=lateness_sec,
             is_cancelled=bool(data.get("is_cancelled", False)),
             is_previous=bool(data.get("is_previous", False)),
         )
@@ -82,6 +88,7 @@ class TrainService:
     sta: str | None = None
     eta: str | None = None
     platform: str | None = None
+    coaches: int | None = None
     operator: str = ""
     rsid: str | None = None
     is_cancelled: bool = False
@@ -120,6 +127,10 @@ class TrainService:
         """Return True if this service calls at the given CRS code."""
         return self.calling_point(crs) is not None
 
+    def is_short_formed(self, threshold: int = DEFAULT_SHORT_FORM_COACHES) -> bool:
+        """Return True if carriage count is known and at or below short-form threshold."""
+        return self.coaches is not None and 1 <= self.coaches <= threshold
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "service_id": self.service_id,
@@ -135,6 +146,7 @@ class TrainService:
             "eta": self.eta,
             "effective_departure": self.effective_departure,
             "platform": self.platform,
+            "coaches": self.coaches,
             "operator": self.operator,
             "is_cancelled": self.is_cancelled,
             "status_text": self.status_text,
@@ -145,6 +157,8 @@ class TrainService:
 
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TrainService:
+        raw_coaches = data.get("coaches")
+        coaches = int(raw_coaches) if isinstance(raw_coaches, int) and raw_coaches > 0 else None
         return cls(
             service_id=str(data.get("service_id") or ""),
             origin_crs=str(data.get("origin_crs") or ""),
@@ -156,6 +170,7 @@ class TrainService:
             sta=data.get("sta"),
             eta=data.get("eta"),
             platform=str(data["platform"]) if data.get("platform") is not None else None,
+            coaches=coaches,
             operator=str(data.get("operator") or ""),
             rsid=data.get("rsid"),
             is_cancelled=bool(data.get("is_cancelled", False)),
@@ -295,6 +310,9 @@ class JourneyState:
     next_stop_eta: str | None = None
     last_passed_stop_name: str | None = None
     last_passed_stop_crs: str | None = None
+    last_passed_stop_time: str | None = None
+    last_passed_lateness_sec: int | None = None
+    last_passed_lateness_text: str | None = None
     prompted_at: datetime | None = None
     prompted_options: list[JourneyOption] = field(default_factory=list)
     sent_milestones: set[str] = field(default_factory=set)
@@ -303,6 +321,7 @@ class JourneyState:
     last_connection_alert: str | None = None
     last_platform_notified: str | None = None
     last_connecting_platform_notified: str | None = None
+    sent_short_form_alerts: set[str] = field(default_factory=set)
     notification_log: list[dict[str, str]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -328,6 +347,9 @@ class JourneyState:
             "next_stop_eta": self.next_stop_eta,
             "last_passed_stop_name": self.last_passed_stop_name,
             "last_passed_stop_crs": self.last_passed_stop_crs,
+            "last_passed_stop_time": self.last_passed_stop_time,
+            "last_passed_lateness_sec": self.last_passed_lateness_sec,
+            "last_passed_lateness_text": self.last_passed_lateness_text,
             "notification_log": self.notification_log[-20:],
         }
 
@@ -343,6 +365,7 @@ class JourneyState:
         payload["last_connection_alert"] = self.last_connection_alert
         payload["last_platform_notified"] = self.last_platform_notified
         payload["last_connecting_platform_notified"] = self.last_connecting_platform_notified
+        payload["sent_short_form_alerts"] = sorted(self.sent_short_form_alerts)
         return payload
 
     @classmethod
@@ -390,6 +413,7 @@ class JourneyState:
                 status=STATE_IDLE,
                 direction=str(data.get("direction") or DIRECTION_HOMEBOUND),
                 destination_crs=str(data.get("destination_crs") or "ASN"),
+                sent_short_form_alerts=set(data.get("sent_short_form_alerts") or []),
                 notification_log=list(data.get("notification_log") or [])[-20:],
             )
 
@@ -429,6 +453,13 @@ class JourneyState:
             next_stop_eta=data.get("next_stop_eta"),
             last_passed_stop_name=data.get("last_passed_stop_name"),
             last_passed_stop_crs=data.get("last_passed_stop_crs"),
+            last_passed_stop_time=data.get("last_passed_stop_time"),
+            last_passed_lateness_sec=(
+                int(data["last_passed_lateness_sec"])
+                if isinstance(data.get("last_passed_lateness_sec"), int)
+                else None
+            ),
+            last_passed_lateness_text=data.get("last_passed_lateness_text"),
             prompted_at=prompted_at,
             prompted_options=[
                 JourneyOption.from_dict(o)
@@ -441,5 +472,6 @@ class JourneyState:
             last_connection_alert=data.get("last_connection_alert"),
             last_platform_notified=data.get("last_platform_notified"),
             last_connecting_platform_notified=data.get("last_connecting_platform_notified"),
+            sent_short_form_alerts=set(data.get("sent_short_form_alerts") or []),
             notification_log=list(data.get("notification_log") or [])[-20:],
         )

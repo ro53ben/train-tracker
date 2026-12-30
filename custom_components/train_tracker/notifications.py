@@ -71,7 +71,12 @@ class NotificationDispatcher:
             "url": f"/{PANEL_URL_PATH}",
         }
 
-        if event.kind in ("platform_allocated", "platform_change", "connection_risk"):
+        if event.kind in (
+            "platform_allocated",
+            "platform_change",
+            "connection_risk",
+            "short_formed",
+        ):
             data_payload["ttl"] = 0
             data_payload["priority"] = "high"
             data_payload["channel"] = "Train Tracker Alerts"

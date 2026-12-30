@@ -83,6 +83,8 @@ SENSORS: tuple[TrainTrackerSensorDescription, ...] = (
             "next_stop_crs": _journey(d).get("next_stop_crs"),
             "next_stop_eta": _journey(d).get("next_stop_eta"),
             "last_passed": _journey(d).get("last_passed_stop_name"),
+            "last_passed_time": _journey(d).get("last_passed_stop_time"),
+            "last_passed_lateness": _journey(d).get("last_passed_lateness_text"),
         },
     ),
     TrainTrackerSensorDescription(

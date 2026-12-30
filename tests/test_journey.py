@@ -21,7 +21,7 @@ from custom_components.train_tracker.const import (
     build_action_id,
     parse_action_id,
 )
-from custom_components.train_tracker.journey import JourneyEngine
+from custom_components.train_tracker.journey import JourneyEngine, format_lateness_text
 from custom_components.train_tracker.models import (
     CallingPoint,
     GpsFix,
@@ -388,6 +388,81 @@ def test_journey_state_persists_across_ha_restart_without_duplicate_alerts() -> 
     # Stale snapshot (> 6 hours old) is discarded cleanly
     expired = JourneyState.from_storage_dict(stored, now=datetime(2026, 5, 5, 8, 0))
     assert expired is None
+
+
+def test_last_passed_lateness_formatting_and_short_formed_prior_warnings() -> None:
+    assert format_lateness_text(0) == "On time +00:00"
+    assert format_lateness_text(23) == "On time +00:23"
+    assert format_lateness_text(141) == "Late +02:21"
+    assert format_lateness_text(-23) == "Early -00:23"
+
+    engine = JourneyEngine(short_form_coaches=5)
+    opt = _make_homebound_option()
+    opt.leg1.coaches = 5  # Short-formed 5-coach train!
+    assert opt.leg2 is not None
+    opt.leg2.coaches = 10  # Normal 10-coach train
+
+    # 1. Prior corridor warning fires once during commute window (30 min before departure)
+    corridor_events = engine.evaluate_corridor_short_formations(
+        [opt],
+        now=datetime(2026, 5, 4, 16, 50),
+    )
+    assert len(corridor_events) == 1
+    assert corridor_events[0].kind == "short_formed"
+    assert "5 coaches" in corridor_events[0].message
+
+    # 2. Subsequent poll does not re-warn for the same service_id
+    assert (
+        engine.evaluate_corridor_short_formations(
+            [opt],
+            now=datetime(2026, 5, 4, 16, 52),
+        )
+        == []
+    )
+
+    # 3. Locking on and passing Vauxhall (+02:21 late) populates last_passed_lateness_text
+    engine.lock_option(opt, direction=DIRECTION_HOMEBOUND, now=datetime(2026, 5, 4, 17, 20))
+    in_flight = TrainService(
+        service_id="wat_wyb_1720",
+        origin_crs="WAT",
+        origin_name="London Waterloo",
+        destination_crs="BSK",
+        destination_name="Basingstoke",
+        std="17:20",
+        etd="On time",
+        platform="12",
+        coaches=5,
+        board_crs="WAT",
+        calling_points=[
+            CallingPoint(
+                "WAT",
+                "London Waterloo",
+                st="17:20",
+                at="17:20",
+                lateness_sec=0,
+                is_previous=True,
+            ),
+            CallingPoint(
+                "VXH",
+                "Vauxhall",
+                st="17:23",
+                at="17:25",
+                lateness_sec=141,
+                is_previous=True,
+            ),
+            CallingPoint("SUR", "Surbiton", st="17:37", et="17:39"),
+            CallingPoint("WYB", "Weybridge", st="17:48", et="17:50"),
+        ],
+    )
+    engine.update_active_service(
+        in_flight,
+        updated_connecting=opt.leg2,
+        now=datetime(2026, 5, 4, 17, 26),
+    )
+    assert engine.state.last_passed_stop_name == "Vauxhall"
+    assert engine.state.last_passed_lateness_sec == 141
+    assert engine.state.last_passed_lateness_text == "Late +02:21"
+
 
 
 

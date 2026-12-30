@@ -16,6 +16,7 @@ from .const import (
     USER_AGENT,
 )
 from .models import CallingPoint, TrainService
+from .routing import diff_minutes
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -90,6 +91,70 @@ def _normalize_reason(val: Any) -> str | None:
         if val.get("value") is not None:
             return f"Delay code {val['value']}"
     return str(val)
+
+
+def _compute_lateness_sec(
+    *,
+    std_raw: Any = None,
+    atd_raw: Any = None,
+    sta_raw: Any = None,
+    ata_raw: Any = None,
+    lateness_raw: Any = None,
+    st_hhmm: str | None = None,
+    at_hhmm: str | None = None,
+) -> int | None:
+    """Compute signed lateness in seconds vs schedule (actual - scheduled)."""
+    for sched_s, actual_s in ((std_raw, atd_raw), (sta_raw, ata_raw)):
+        if (
+            isinstance(sched_s, str)
+            and isinstance(actual_s, str)
+            and "T" in sched_s
+            and "T" in actual_s
+        ):
+            try:
+                dt_s = datetime.fromisoformat(sched_s)
+                dt_a = datetime.fromisoformat(actual_s)
+                return int(round((dt_a - dt_s).total_seconds()))
+            except ValueError:
+                pass
+
+    if lateness_raw is not None:
+        try:
+            return int(lateness_raw)
+        except (ValueError, TypeError):
+            pass
+
+    if at_hhmm == "On time":
+        return 0
+    if st_hhmm and at_hhmm and ":" in st_hhmm and ":" in at_hhmm:
+        d_min = diff_minutes(st_hhmm, at_hhmm)
+        if d_min is not None:
+            return d_min * 60
+
+    return None
+
+
+def _extract_coaches(item: dict[str, Any] | None) -> int | None:
+    if not item or not isinstance(item, dict):
+        return None
+    raw_len = item.get("length")
+    if isinstance(raw_len, (int, str)):
+        try:
+            n = int(raw_len)
+            if n > 0:
+                return n
+        except ValueError:
+            pass
+    formation = item.get("formation")
+    if isinstance(formation, dict):
+        coaches = formation.get("coaches")
+        if isinstance(coaches, list) and len(coaches) > 0:
+            return len(coaches)
+        if isinstance(coaches, dict):
+            c_list = coaches.get("coach")
+            if isinstance(c_list, list) and len(c_list) > 0:
+                return len(c_list)
+    return None
 
 
 class RailDataClient:
@@ -316,13 +381,22 @@ def _extract_calling_points(
         is_cancelled = bool(item.get("isCancelled", False)) or (
             item.get("et") == "Cancelled" or item.get("at") == "Cancelled"
         )
+        st = _iso_to_hhmm(item.get("st"))
+        et = _iso_to_hhmm(item.get("et"))
+        at = _iso_to_hhmm(item.get("at"))
+        lateness_sec = (
+            _compute_lateness_sec(st_hhmm=st, at_hhmm=str(item.get("at") or ""))
+            if (is_previous or item.get("at"))
+            else None
+        )
         points.append(
             CallingPoint(
                 crs=crs,
                 location_name=str(item.get("locationName") or crs),
-                st=_iso_to_hhmm(item.get("st")),
-                et=_iso_to_hhmm(item.get("et")),
-                at=_iso_to_hhmm(item.get("at")),
+                st=st,
+                et=et,
+                at=at,
+                lateness_sec=lateness_sec,
                 is_cancelled=is_cancelled,
                 is_previous=is_previous,
             )
@@ -349,9 +423,23 @@ def _extract_staff_locations(
         crs = str(item.get("crs") or "").upper()
         if not crs:
             continue
-        st = _iso_to_hhmm(item.get("sta") or item.get("std"))
+        raw_st = item.get("std") if item.get("atd") else (item.get("sta") or item.get("std"))
+        st = _iso_to_hhmm(raw_st)
         et = _iso_to_hhmm(item.get("eta") or item.get("etd"))
-        at = _iso_to_hhmm(item.get("ata") or item.get("atd"))
+        at = _iso_to_hhmm(item.get("atd") or item.get("ata"))
+        lateness_sec = (
+            _compute_lateness_sec(
+                std_raw=item.get("std"),
+                atd_raw=item.get("atd"),
+                sta_raw=item.get("sta"),
+                ata_raw=item.get("ata"),
+                lateness_raw=item.get("lateness"),
+                st_hhmm=st,
+                at_hhmm=at,
+            )
+            if at
+            else None
+        )
         is_cancelled = bool(item.get("isCancelled", False))
         points.append(
             CallingPoint(
@@ -360,6 +448,7 @@ def _extract_staff_locations(
                 st=st,
                 et=et,
                 at=at,
+                lateness_sec=lateness_sec,
                 is_cancelled=is_cancelled,
                 # In LDBSVWS, previousLocations are stops earlier on the route (not necessarily
                 # passed yet) — only mark passed when an actual time (ata/atd) is reported.
@@ -414,7 +503,20 @@ def _parse_staff_service_item(
         location_name=board_name,
         st=sta or std,
         et=eta_raw or etd_raw or sta or std,
-        at=ata_raw or atd_raw,
+        at=atd_raw or ata_raw,
+        lateness_sec=(
+            _compute_lateness_sec(
+                std_raw=svc.get("std"),
+                atd_raw=svc.get("atd"),
+                sta_raw=svc.get("sta"),
+                ata_raw=svc.get("ata"),
+                lateness_raw=svc.get("lateness"),
+                st_hhmm=std or sta,
+                at_hhmm=atd_raw or ata_raw,
+            )
+            if (ata_raw or atd_raw)
+            else None
+        ),
         is_cancelled=is_cancelled,
         is_previous=bool(ata_raw or atd_raw),
     )
@@ -436,6 +538,7 @@ def _parse_staff_service_item(
         sta=sta,
         eta=ata_raw or eta_raw,
         platform=str(platform) if platform is not None else None,
+        coaches=_extract_coaches(svc),
         operator=str(svc.get("operator") or ""),
         rsid=svc.get("rsid") or svc.get("trainid"),
         is_cancelled=is_cancelled,
@@ -550,6 +653,7 @@ def parse_departure_board(
                 sta=_iso_to_hhmm(svc.get("sta")),
                 eta=_iso_to_hhmm(svc.get("eta")),
                 platform=str(svc["platform"]) if svc.get("platform") is not None else None,
+                coaches=_extract_coaches(svc),
                 operator=str(svc.get("operator") or ""),
                 rsid=svc.get("rsid"),
                 is_cancelled=is_cancelled,
@@ -605,6 +709,13 @@ def parse_service_details(
         else:
             etd = "On time"
 
+        coaches = _extract_coaches(board_raw) or _extract_coaches(payload)
+        if coaches is None:
+            for loc in raw_locs:
+                coaches = _extract_coaches(loc) if isinstance(loc, dict) else None
+                if coaches is not None:
+                    break
+
         return TrainService(
             service_id=str(payload.get("rid") or service_id),
             origin_crs=origin_cp.crs,
@@ -616,6 +727,7 @@ def parse_service_details(
             sta=dest_cp.st,
             eta=dest_cp.at or dest_cp.et or dest_cp.st,
             platform=str(plat) if plat is not None else None,
+            coaches=coaches,
             operator=str(payload.get("operator") or ""),
             rsid=payload.get("rsid") or payload.get("trainid"),
             is_cancelled=is_cancelled,
@@ -645,6 +757,18 @@ def parse_service_details(
         et=(etd if etd not in ("On time", None) else std)
         or (eta if eta not in ("On time", None) else sta),
         at=atd or ata,
+        lateness_sec=(
+            _compute_lateness_sec(
+                std_raw=payload.get("std"),
+                atd_raw=payload.get("atd"),
+                sta_raw=payload.get("sta"),
+                ata_raw=payload.get("ata"),
+                st_hhmm=std or sta,
+                at_hhmm=str(payload.get("atd") or payload.get("ata") or ""),
+            )
+            if (atd or ata)
+            else None
+        ),
         is_cancelled=is_cancelled,
         is_previous=bool(atd or ata),
     )
@@ -664,6 +788,7 @@ def parse_service_details(
         sta=sta,
         eta=ata or eta,
         platform=str(payload["platform"]) if payload.get("platform") is not None else None,
+        coaches=_extract_coaches(payload),
         operator=str(payload.get("operator") or ""),
         rsid=payload.get("rsid"),
         is_cancelled=is_cancelled,

@@ -14,6 +14,7 @@ from .const import (
     DEFAULT_DOOR_CLOSE_SEC,
     DEFAULT_MILESTONE_STATIONS,
     DEFAULT_MIN_CHANGE_SEC,
+    DEFAULT_SHORT_FORM_COACHES,
     DIRECTION_HOMEBOUND,
     LOCK_CONFIRMED,
     LOCK_GPS_GUESSED,
@@ -46,6 +47,19 @@ class NotificationEvent:
     extra: dict[str, str] = field(default_factory=dict)
 
 
+def format_lateness_text(lateness_sec: int | None) -> str | None:
+    """Format signed lateness seconds as 'On time +00:00', 'Late +02:21', or 'Early -00:23'."""
+    if lateness_sec is None:
+        return None
+    if lateness_sec < 0:
+        mins, secs = divmod(abs(lateness_sec), 60)
+        return f"Early -{mins:02d}:{secs:02d}"
+    mins, secs = divmod(lateness_sec, 60)
+    if lateness_sec < 60:
+        return f"On time +{mins:02d}:{secs:02d}"
+    return f"Late +{mins:02d}:{secs:02d}"
+
+
 class JourneyEngine:
     """Pure state machine managing commute approach, lock-on, tracking, and alerts."""
 
@@ -62,6 +76,7 @@ class JourneyEngine:
         min_change_sec: int = DEFAULT_MIN_CHANGE_SEC,
         door_close_sec: int = DEFAULT_DOOR_CLOSE_SEC,
         delay_alert_min: int = DEFAULT_DELAY_ALERT_MIN,
+        short_form_coaches: int = DEFAULT_SHORT_FORM_COACHES,
         milestone_stations: tuple[str, ...] = DEFAULT_MILESTONE_STATIONS,
     ) -> None:
         self.commuter_name = commuter_name
@@ -74,6 +89,7 @@ class JourneyEngine:
         self.min_change_sec = min_change_sec
         self.door_close_sec = door_close_sec
         self.delay_alert_min = delay_alert_min
+        self.short_form_coaches = short_form_coaches
         self.milestone_stations = tuple(s.upper() for s in milestone_stations)
 
         self.state = JourneyState(destination_crs=self.home_station)
@@ -96,12 +112,14 @@ class JourneyEngine:
         self.reset()
 
     def reset(self) -> None:
-        """Reset journey state back to idle."""
+        """Reset journey state back to idle while preserving daily short-form dedup set."""
         log = self.state.notification_log[-20:]
+        short_alerts = set(list(self.state.sent_short_form_alerts)[-60:])
         self.state = JourneyState(
             status=STATE_IDLE,
             direction=self.state.direction,
             destination_crs=self.home_station,
+            sent_short_form_alerts=short_alerts,
             notification_log=log,
         )
 
@@ -164,10 +182,14 @@ class JourneyEngine:
                     and fresh.leg1.platform
                 ):
                     prompted_opt.leg1.platform = fresh.leg1.platform
+                    if fresh.leg1.coaches:
+                        prompted_opt.leg1.coaches = fresh.leg1.coaches
                     dep = prompted_opt.leg1.std or prompted_opt.leg1.effective_departure or "?"
+                    coach_str = self._coach_label(prompted_opt.leg1)
+                    coach_suffix = f" ({coach_str})" if coach_str else ""
                     msg = (
                         f"Platform {fresh.leg1.platform} allocated for the {dep} "
-                        f"{prompted_opt.route_label} "
+                        f"{prompted_opt.route_label}{coach_suffix} "
                         f"(due {station_name(self.state.destination_crs)} "
                         f"{prompted_opt.destination_arrival or '?'})."
                     )
@@ -175,7 +197,9 @@ class JourneyEngine:
                         NotificationEvent(
                             recipient="commuter",
                             kind="platform_allocated",
-                            title=f"Platform {fresh.leg1.platform} — {dep} Train",
+                            title=(
+                                f"Platform {fresh.leg1.platform} — {dep} Train{coach_suffix}"
+                            ),
                             message=msg,
                             tag=f"train_tracker_plat_{prompted_opt.leg1.service_id}",
                             options=self.state.prompted_options,
@@ -246,6 +270,11 @@ class JourneyEngine:
         )
 
         self._update_next_and_passed_stops(option.leg1)
+
+        # Warn immediately if Leg 1 or Connecting Leg 2 is short-formed
+        events.extend(
+            self._check_option_short_formed(option.leg1, option.leg2, option.interchange_crs, ts)
+        )
 
         plat_str = f" (Plat {option.leg1.platform})" if option.leg1.platform else ""
         dest_name = station_name(self.state.destination_crs)
@@ -344,22 +373,32 @@ class JourneyEngine:
 
         self._update_next_and_passed_stops(updated_active)
 
-        # 1. Platform allocation & platform change alerts (before train departs boarding station)
+        # 1. Platform allocation, platform change, and short-form alerts
         origin_cp = updated_active.calling_point(updated_active.board_crs)
         origin_passed = origin_cp.has_passed if origin_cp else False
+        if not origin_passed:
+            sf_evt = self._check_service_short_formed(updated_active, ts=ts)
+            if sf_evt:
+                events.append(sf_evt)
         if not origin_passed and updated_active.platform:
+            coach_str = self._coach_label(updated_active)
+            coach_suffix = f" ({coach_str})" if coach_str else ""
             if self.state.last_platform_notified is None:
                 board_name = station_name(updated_active.board_crs or self.work_station)
                 msg = (
                     f"Platform {updated_active.platform} allocated for your "
                     f"{updated_active.std} from {board_name} to "
-                    f"{updated_active.destination_name} ({updated_active.status_text})."
+                    f"{updated_active.destination_name}{coach_suffix} "
+                    f"({updated_active.status_text})."
                 )
                 events.append(
                     NotificationEvent(
                         recipient="commuter",
                         kind="platform_allocated",
-                        title=f"Platform {updated_active.platform} — {updated_active.std} Train",
+                        title=(
+                            f"Platform {updated_active.platform} — "
+                            f"{updated_active.std} Train{coach_suffix}"
+                        ),
                         message=msg,
                         tag="train_tracker_platform",
                     )
@@ -367,7 +406,7 @@ class JourneyEngine:
                 self._log_event(ts, "commuter", msg)
             elif updated_active.platform != self.state.last_platform_notified:
                 msg = (
-                    f"Platform change for your {updated_active.std} train: "
+                    f"Platform change for your {updated_active.std} train{coach_suffix}: "
                     f"now Platform {updated_active.platform} "
                     f"(was {self.state.last_platform_notified})."
                 )
@@ -375,7 +414,7 @@ class JourneyEngine:
                     NotificationEvent(
                         recipient="commuter",
                         kind="platform_change",
-                        title=f"Platform {updated_active.platform} (Changed)",
+                        title=f"Platform {updated_active.platform} (Changed){coach_suffix}",
                         message=msg,
                         tag="train_tracker_platform",
                     )
@@ -396,6 +435,15 @@ class JourneyEngine:
                 )
 
             conn_svc = self.state.connecting_service
+            conn_sf_evt = self._check_service_short_formed(
+                conn_svc,
+                ts=ts,
+                is_connection=True,
+                interchange_crs=interchange_crs,
+            )
+            if conn_sf_evt:
+                events.append(conn_sf_evt)
+
             if conn_svc.platform:
                 if self.state.last_connecting_platform_notified is None:
                     c_msg = (
@@ -634,14 +682,148 @@ class JourneyEngine:
 
         self.state.last_passed_stop_name = last_passed.location_name if last_passed else None
         self.state.last_passed_stop_crs = last_passed.crs if last_passed else None
+        self.state.last_passed_stop_time = last_passed.effective_time_str if last_passed else None
+        self.state.last_passed_lateness_sec = last_passed.lateness_sec if last_passed else None
+        self.state.last_passed_lateness_text = (
+            format_lateness_text(last_passed.lateness_sec) if last_passed else None
+        )
         self.state.next_stop_name = next_stop.location_name if next_stop else None
         self.state.next_stop_crs = next_stop.crs if next_stop else None
         self.state.next_stop_eta = next_stop.effective_time_str if next_stop else None
+
+    def _coach_label(self, svc: TrainService) -> str:
+        """Format coach count label for notifications (highlighting short formations)."""
+        if not svc.coaches:
+            return ""
+        if svc.is_short_formed(self.short_form_coaches):
+            return f"short-formed: {svc.coaches} coaches"
+        return f"{svc.coaches} coaches"
+
+    def _check_service_short_formed(
+        self,
+        svc: TrainService,
+        *,
+        ts: datetime,
+        is_connection: bool = False,
+        interchange_crs: str | None = None,
+    ) -> NotificationEvent | None:
+        """Emit a one-time prior warning if `svc` is short-formed."""
+        if svc.is_cancelled or not svc.is_short_formed(self.short_form_coaches):
+            return None
+        if svc.service_id in self.state.sent_short_form_alerts:
+            return None
+
+        self.state.sent_short_form_alerts.add(svc.service_id)
+        if is_connection and interchange_crs:
+            title = f"Short-Formed Connection ({svc.coaches} coaches)"
+            msg = (
+                f"Prior warning: the {svc.std} connecting train at "
+                f"{station_name(interchange_crs)} to {svc.destination_name} "
+                f"is short-formed ({svc.coaches} coaches)."
+            )
+        else:
+            board_name = station_name(svc.board_crs or self.work_station)
+            title = f"Short-Formed Train ({svc.coaches} coaches)"
+            msg = (
+                f"Prior warning: the {svc.std} from {board_name} to "
+                f"{svc.destination_name} is short-formed ({svc.coaches} coaches)."
+            )
+        self._log_event(ts, "commuter", msg)
+        return NotificationEvent(
+            recipient="commuter",
+            kind="short_formed",
+            title=title,
+            message=msg,
+            tag=f"train_tracker_short_{svc.service_id}",
+        )
+
+    def _check_option_short_formed(
+        self,
+        leg1: TrainService,
+        leg2: TrainService | None,
+        interchange_crs: str | None,
+        ts: datetime,
+    ) -> list[NotificationEvent]:
+        events: list[NotificationEvent] = []
+        e1 = self._check_service_short_formed(leg1, ts=ts)
+        if e1:
+            events.append(e1)
+        if leg2:
+            e2 = self._check_service_short_formed(
+                leg2,
+                ts=ts,
+                is_connection=True,
+                interchange_crs=interchange_crs,
+            )
+            if e2:
+                events.append(e2)
+        return events
+
+    def evaluate_corridor_short_formations(
+        self,
+        options: list[JourneyOption],
+        *,
+        now: datetime,
+        horizon_minutes: int = 60,
+    ) -> list[NotificationEvent]:
+        """Warn ahead of time if any upcoming commute service within `horizon_minutes` is short."""
+        now_hhmm = now.strftime("%H:%M")
+        lines: list[str] = []
+        first_sid = ""
+
+        for opt in options:
+            if not opt.is_viable or opt.leg1.is_cancelled:
+                continue
+            mins_away = diff_minutes(now_hhmm, opt.leg1.effective_departure)
+            if mins_away is None or not (0 <= mins_away <= horizon_minutes):
+                continue
+
+            for svc, is_conn in ((opt.leg1, False), (opt.leg2, True)):
+                if svc is None or svc.is_cancelled:
+                    continue
+                if not svc.is_short_formed(self.short_form_coaches):
+                    continue
+                if svc.service_id in self.state.sent_short_form_alerts:
+                    continue
+                self.state.sent_short_form_alerts.add(svc.service_id)
+                if not first_sid:
+                    first_sid = svc.service_id
+                board_label = (
+                    station_name(opt.interchange_crs)
+                    if (is_conn and opt.interchange_crs)
+                    else station_name(svc.board_crs)
+                )
+                lines.append(
+                    f"• {svc.std} from {board_label} to {svc.destination_name}: "
+                    f"only {svc.coaches} coaches"
+                )
+
+        if not lines:
+            return []
+
+        title = (
+            "Short-Formed Train Warning"
+            if len(lines) == 1
+            else f"Short-Formed Trains ({len(lines)})"
+        )
+        msg = "Prior warning — short-formed service(s) upcoming:\n" + "\n".join(lines)
+        self._log_event(now, "commuter", msg.replace("\n", " "))
+        return [
+            NotificationEvent(
+                recipient="commuter",
+                kind="short_formed",
+                title=title,
+                message=msg,
+                tag=f"train_tracker_short_{first_sid}",
+            )
+        ]
 
     def _format_options_summary(self, options: list[JourneyOption]) -> str:
         lines: list[str] = []
         for opt in options[:3]:
             plat = f"Plat {opt.leg1.platform}" if opt.leg1.platform else "Plat TBC"
+            coach_str = self._coach_label(opt.leg1)
+            plat_coach = f"{plat}, {coach_str}" if coach_str else plat
             dep = opt.leg1.effective_departure or opt.leg1.std or "?"
             arr = opt.destination_arrival or opt.interchange_arrival or "?"
             conn_tag = ""
@@ -649,7 +831,7 @@ class JourneyEngine:
                 conn_tag = f" [tight {format_margin(opt.connection_margin_sec)}]"
             elif opt.connection_status == CONN_AT_RISK:
                 conn_tag = f" [risky {format_margin(opt.connection_margin_sec)}]"
-            lines.append(f"• {dep} ({plat}) {opt.route_label} → arr {arr}{conn_tag}")
+            lines.append(f"• {dep} ({plat_coach}) {opt.route_label} → arr {arr}{conn_tag}")
         return "\n".join(lines)
 
     def _log_event(self, ts: datetime, recipient: str, message: str) -> None:

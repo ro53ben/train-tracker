@@ -243,16 +243,19 @@ def test_parse_service_details_staff_rid_extracts_board_platform_and_progress() 
                 "locationName": "London Waterloo",
                 "crs": "WAT",
                 "platform": "3",
+                "length": 10,
                 "std": "2026-12-30T21:20:00",
-                "atd": "2026-12-30T21:20:00",
+                "atd": "2026-12-30T21:19:37",
             },
             {
                 "locationName": "Vauxhall",
                 "crs": "VXH",
                 "platform": "7",
+                "length": 10,
                 "sta": "2026-12-30T21:23:00",
-                "ata": "2026-12-30T21:23:00",
-                "atd": "2026-12-30T21:24:00",
+                "std": "2026-12-30T21:23:00",
+                "ata": "2026-12-30T21:24:10",
+                "atd": "2026-12-30T21:25:21",
             },
             {
                 "locationName": "Surbiton",
@@ -273,9 +276,12 @@ def test_parse_service_details_staff_rid_extracts_board_platform_and_progress() 
     assert svc is not None
     assert svc.std == "21:20"
     assert svc.platform == "3"
+    assert svc.coaches == 10
     assert svc.board_crs == "WAT"
     assert svc.calling_point("WAT").has_passed is True
+    assert svc.calling_point("WAT").lateness_sec == -23
     assert svc.calling_point("VXH").has_passed is True
+    assert svc.calling_point("VXH").lateness_sec == 141  # +02:21
     assert svc.calling_point("SUR").has_passed is False
     assert svc.calling_point("WYB").effective_time_str == "21:59"
 
