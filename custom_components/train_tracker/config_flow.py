@@ -58,6 +58,28 @@ def _slugify(value: str) -> str:
     return re.sub(r"[^a-z0-9]+", "_", value.strip().lower()).strip("_") or "commuter"
 
 
+def _notify_service_selector(hass: Any, current_value: str = "") -> selector.SelectSelector:
+    """Build a dropdown selector of available notify.* services (mobile_app_* first)."""
+    notify_services = hass.services.async_services().get("notify", {})
+    names = sorted(
+        (f"notify.{svc}" for svc in notify_services),
+        key=lambda s: (0 if s.startswith("notify.mobile_app_") else 1, s),
+    )
+    if current_value and current_value not in names:
+        names.insert(0, current_value)
+    options = [
+        selector.SelectOptionDict(value="", label="(None)"),
+        *(selector.SelectOptionDict(value=n, label=n) for n in names),
+    ]
+    return selector.SelectSelector(
+        selector.SelectSelectorConfig(
+            options=options,
+            mode=selector.SelectSelectorMode.DROPDOWN,
+            custom_value=True,
+        )
+    )
+
+
 class TrainTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
     """Handle a config flow for Train Tracker."""
 
@@ -136,8 +158,12 @@ class TrainTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
             vol.Optional(CONF_TRACKER_ENTITY, default=""): selector.EntitySelector(
                 selector.EntitySelectorConfig(domain=["device_tracker", "person"])
             ),
-            vol.Optional(CONF_COMMUTER_NOTIFY_SERVICE, default=""): str,
-            vol.Optional(CONF_PARTNER_NOTIFY_SERVICE, default=""): str,
+            vol.Optional(CONF_COMMUTER_NOTIFY_SERVICE, default=""): _notify_service_selector(
+                self.hass
+            ),
+            vol.Optional(CONF_PARTNER_NOTIFY_SERVICE, default=""): _notify_service_selector(
+                self.hass
+            ),
             vol.Required(CONF_HOME_STATION, default=DEFAULT_HOME_STATION): str,
             vol.Required(
                 CONF_WORK_STATION,
@@ -235,11 +261,15 @@ class TrainTrackerOptionsFlow(OptionsFlow):
                 vol.Optional(
                     CONF_COMMUTER_NOTIFY_SERVICE,
                     default=cfg.get(CONF_COMMUTER_NOTIFY_SERVICE, ""),
-                ): str,
+                ): _notify_service_selector(
+                    self.hass, str(cfg.get(CONF_COMMUTER_NOTIFY_SERVICE) or "")
+                ),
                 vol.Optional(
                     CONF_PARTNER_NOTIFY_SERVICE,
                     default=cfg.get(CONF_PARTNER_NOTIFY_SERVICE, ""),
-                ): str,
+                ): _notify_service_selector(
+                    self.hass, str(cfg.get(CONF_PARTNER_NOTIFY_SERVICE) or "")
+                ),
                 vol.Optional(
                     CONF_PRIMARY_VIA,
                     default=cfg.get(CONF_PRIMARY_VIA, ""),
