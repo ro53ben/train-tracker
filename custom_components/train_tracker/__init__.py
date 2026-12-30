@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -66,11 +67,17 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
         ]
     )
 
+    manifest_path = Path(__file__).parent / "manifest.json"
+    try:
+        version = json.loads(manifest_path.read_text(encoding="utf-8")).get("version", "0")
+    except OSError:
+        version = "0"
+
     await panel_custom.async_register_panel(
         hass,
         webcomponent_name="train-tracker-panel",
         frontend_url_path=PANEL_URL_PATH,
-        module_url=PANEL_FRONTEND_URL,
+        module_url=f"{PANEL_FRONTEND_URL}?v={version}",
         sidebar_title=PANEL_TITLE,
         sidebar_icon=PANEL_ICON,
         require_admin=False,
