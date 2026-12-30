@@ -27,7 +27,8 @@ class CallingPoint:
     at: str | None = None  # Actual time "HH:MM" or "On time" / "Cancelled"
     lateness_sec: int | None = None  # Signed seconds vs schedule (+141 => +02:21 late)
     is_cancelled: bool = False
-    is_previous: bool = False  # True if already passed (from previousCallingPoints)
+    is_previous: bool = False  # True once departed (or arrived at terminus)
+    is_at_station: bool = False  # True when arrived (ata) and dwelling before departure (atd)
 
     @property
     def effective_time_str(self) -> str | None:
@@ -39,8 +40,8 @@ class CallingPoint:
 
     @property
     def has_passed(self) -> bool:
-        """True if Darwin reports an actual time (or it is in previousCallingPoints)."""
-        if self.is_cancelled:
+        """True once the train has departed an intermediate stop (or arrived at terminus)."""
+        if self.is_cancelled or self.is_at_station:
             return False
         return self.is_previous or (self.at is not None and self.at != "No report")
 
@@ -55,6 +56,7 @@ class CallingPoint:
             "effective_time": self.effective_time_str,
             "is_cancelled": self.is_cancelled,
             "is_previous": self.is_previous,
+            "is_at_station": self.is_at_station,
             "has_passed": self.has_passed,
         }
 
@@ -71,6 +73,7 @@ class CallingPoint:
             lateness_sec=lateness_sec,
             is_cancelled=bool(data.get("is_cancelled", False)),
             is_previous=bool(data.get("is_previous", False)),
+            is_at_station=bool(data.get("is_at_station", False)),
         )
 
 
@@ -308,6 +311,7 @@ class JourneyState:
     next_stop_name: str | None = None
     next_stop_crs: str | None = None
     next_stop_eta: str | None = None
+    next_stop_at_platform: bool = False
     last_passed_stop_name: str | None = None
     last_passed_stop_crs: str | None = None
     last_passed_stop_time: str | None = None
@@ -345,6 +349,7 @@ class JourneyState:
             "next_stop_name": self.next_stop_name,
             "next_stop_crs": self.next_stop_crs,
             "next_stop_eta": self.next_stop_eta,
+            "next_stop_at_platform": self.next_stop_at_platform,
             "last_passed_stop_name": self.last_passed_stop_name,
             "last_passed_stop_crs": self.last_passed_stop_crs,
             "last_passed_stop_time": self.last_passed_stop_time,
@@ -451,6 +456,7 @@ class JourneyState:
             next_stop_name=data.get("next_stop_name"),
             next_stop_crs=data.get("next_stop_crs"),
             next_stop_eta=data.get("next_stop_eta"),
+            next_stop_at_platform=bool(data.get("next_stop_at_platform", False)),
             last_passed_stop_name=data.get("last_passed_stop_name"),
             last_passed_stop_crs=data.get("last_passed_stop_crs"),
             last_passed_stop_time=data.get("last_passed_stop_time"),

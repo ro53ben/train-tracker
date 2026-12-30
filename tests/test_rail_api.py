@@ -261,7 +261,8 @@ def test_parse_service_details_staff_rid_extracts_board_platform_and_progress() 
                 "locationName": "Surbiton",
                 "crs": "SUR",
                 "sta": "2026-12-30T21:44:00",
-                "eta": "2026-12-30T21:45:00",
+                "std": "2026-12-30T21:44:00",
+                "ata": "2026-12-30T21:41:56",
             },
             {
                 "locationName": "Weybridge",
@@ -282,6 +283,8 @@ def test_parse_service_details_staff_rid_extracts_board_platform_and_progress() 
     assert svc.calling_point("WAT").lateness_sec == -23
     assert svc.calling_point("VXH").has_passed is True
     assert svc.calling_point("VXH").lateness_sec == 141  # +02:21
+    # Surbiton arrived early (ata) and is waiting for std (no atd yet) -> dwelling at platform!
+    assert svc.calling_point("SUR").is_at_station is True
     assert svc.calling_point("SUR").has_passed is False
     assert svc.calling_point("WYB").effective_time_str == "21:59"
 

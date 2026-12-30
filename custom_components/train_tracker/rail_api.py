@@ -423,21 +423,30 @@ def _extract_staff_locations(
         crs = str(item.get("crs") or "").upper()
         if not crs:
             continue
-        raw_st = item.get("std") if item.get("atd") else (item.get("sta") or item.get("std"))
+        has_std = bool(item.get("std"))
+        has_atd = bool(item.get("atd"))
+        has_ata = bool(item.get("ata"))
+        # If an intermediate stop (has std) has recorded arrival (ata) but not yet departure (atd),
+        # the train is currently dwelling at the platform rather than having passed it.
+        dwelling = has_std and has_ata and not has_atd
+        passed = has_atd or (has_ata and not has_std)
+
+        raw_st = item.get("std") if has_std else item.get("sta")
         st = _iso_to_hhmm(raw_st)
-        et = _iso_to_hhmm(item.get("eta") or item.get("etd"))
-        at = _iso_to_hhmm(item.get("atd") or item.get("ata"))
+        et = _iso_to_hhmm(item.get("etd") if has_std else item.get("eta"))
+        raw_at = item.get("atd") if has_atd else (item.get("ata") if not has_std else None)
+        at = _iso_to_hhmm(raw_at)
         lateness_sec = (
             _compute_lateness_sec(
                 std_raw=item.get("std"),
                 atd_raw=item.get("atd"),
-                sta_raw=item.get("sta"),
-                ata_raw=item.get("ata"),
-                lateness_raw=item.get("lateness"),
+                sta_raw=item.get("sta") if not has_std else None,
+                ata_raw=item.get("ata") if not has_std else None,
+                lateness_raw=item.get("lateness") if passed else None,
                 st_hhmm=st,
                 at_hhmm=at,
             )
-            if at
+            if passed
             else None
         )
         is_cancelled = bool(item.get("isCancelled", False))
@@ -450,9 +459,8 @@ def _extract_staff_locations(
                 at=at,
                 lateness_sec=lateness_sec,
                 is_cancelled=is_cancelled,
-                # In LDBSVWS, previousLocations are stops earlier on the route (not necessarily
-                # passed yet) — only mark passed when an actual time (ata/atd) is reported.
-                is_previous=bool(at),
+                is_previous=passed,
+                is_at_station=dwelling,
             )
         )
     return points
@@ -498,27 +506,33 @@ def _parse_staff_service_item(
     else:
         etd = "On time"
 
+    has_board_std = bool(std)
+    board_dwelling = has_board_std and bool(ata_raw) and not bool(atd_raw)
+    board_passed = bool(atd_raw) or (bool(ata_raw) and not has_board_std)
+    board_at = atd_raw if atd_raw else (ata_raw if not has_board_std else None)
+
     board_cp = CallingPoint(
         crs=board_crs.upper(),
         location_name=board_name,
-        st=sta or std,
-        et=eta_raw or etd_raw or sta or std,
-        at=atd_raw or ata_raw,
+        st=std or sta,
+        et=etd_raw or eta_raw or std or sta,
+        at=board_at,
         lateness_sec=(
             _compute_lateness_sec(
                 std_raw=svc.get("std"),
                 atd_raw=svc.get("atd"),
-                sta_raw=svc.get("sta"),
-                ata_raw=svc.get("ata"),
-                lateness_raw=svc.get("lateness"),
+                sta_raw=svc.get("sta") if not has_board_std else None,
+                ata_raw=svc.get("ata") if not has_board_std else None,
+                lateness_raw=svc.get("lateness") if board_passed else None,
                 st_hhmm=std or sta,
-                at_hhmm=atd_raw or ata_raw,
+                at_hhmm=board_at,
             )
-            if (ata_raw or atd_raw)
+            if board_passed
             else None
         ),
         is_cancelled=is_cancelled,
-        is_previous=bool(ata_raw or atd_raw),
+        is_previous=board_passed,
+        is_at_station=board_dwelling,
     )
     previous = _extract_staff_locations(svc.get("previousLocations"), is_previous=True)
     subsequent = _extract_staff_locations(svc.get("subsequentLocations"), is_previous=False)

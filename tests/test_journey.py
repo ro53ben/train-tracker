@@ -394,7 +394,8 @@ def test_last_passed_lateness_formatting_and_short_formed_prior_warnings() -> No
     assert format_lateness_text(0) == "On time +00:00"
     assert format_lateness_text(23) == "On time +00:23"
     assert format_lateness_text(141) == "Late +02:21"
-    assert format_lateness_text(-23) == "Early -00:23"
+    # Negative signal-berth offsets clamp to +00:00 (trains don't depart early)
+    assert format_lateness_text(-23) == "On time +00:00"
 
     engine = JourneyEngine(short_form_coaches=5)
     opt = _make_homebound_option()

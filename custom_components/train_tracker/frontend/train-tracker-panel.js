@@ -250,9 +250,15 @@ class TrainTrackerPanel extends HTMLElement {
             <span class="kpi-value">${this._escape(journey.eta_destination || "TBC")}</span>
           </div>
           <div class="kpi">
-            <span class="kpi-label">Next Stop</span>
+            <span class="kpi-label">${
+              journey.next_stop_at_platform ? "At Platform" : "Next Stop"
+            }</span>
             <span class="kpi-value">${this._escape(journey.next_stop_name || "—")}</span>
-            <span class="kpi-sub">${this._escape(journey.next_stop_eta || "")}</span>
+            <span class="kpi-sub">${this._escape(
+              journey.next_stop_at_platform && journey.next_stop_eta
+                ? `Dep ${journey.next_stop_eta}`
+                : journey.next_stop_eta || ""
+            )}</span>
           </div>
           <div class="kpi">
             <span class="kpi-label">Last Passed</span>

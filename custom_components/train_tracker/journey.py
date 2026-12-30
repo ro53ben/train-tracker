@@ -48,14 +48,16 @@ class NotificationEvent:
 
 
 def format_lateness_text(lateness_sec: int | None) -> str | None:
-    """Format signed lateness seconds as 'On time +00:00', 'Late +02:21', or 'Early -00:23'."""
+    """Format departure lateness seconds as 'On time +00:00' or 'Late +02:21'.
+
+    Clamps negative track-circuit berth offsets (a few seconds before :00) to +00:00
+    since passenger trains do not depart ahead of scheduled departure time.
+    """
     if lateness_sec is None:
         return None
-    if lateness_sec < 0:
-        mins, secs = divmod(abs(lateness_sec), 60)
-        return f"Early -{mins:02d}:{secs:02d}"
-    mins, secs = divmod(lateness_sec, 60)
-    if lateness_sec < 60:
+    clamped = max(0, lateness_sec)
+    mins, secs = divmod(clamped, 60)
+    if clamped < 60:
         return f"On time +{mins:02d}:{secs:02d}"
     return f"Late +{mins:02d}:{secs:02d}"
 
@@ -529,7 +531,11 @@ class JourneyEngine:
                 self.state.last_connection_alert = conn_status
 
             # Handoff to Leg 2 once Leg 1 arrives at interchange
-            if inter_cp and inter_cp.has_passed and conn_status != CONN_MISSED:
+            if (
+                inter_cp
+                and (inter_cp.has_passed or inter_cp.is_at_station)
+                and conn_status != CONN_MISSED
+            ):
                 self.state.active_leg_index = 2
                 self.state.active_service = conn_svc
                 self.state.connecting_service = None
@@ -552,9 +558,9 @@ class JourneyEngine:
         if self.state.direction == DIRECTION_HOMEBOUND:
             events.extend(self._evaluate_partner_updates(updated_active, ts))
 
-        # 4. Check arrival at final destination
+        # 4. Check arrival at final destination (triggers as soon as train arrives at platform)
         final_cp = self.state.active_service.calling_point(self.state.destination_crs)
-        if final_cp and final_cp.has_passed:
+        if final_cp and (final_cp.has_passed or final_cp.is_at_station):
             self.state.status = STATE_ARRIVED
             if (
                 self.state.direction == DIRECTION_HOMEBOUND
@@ -690,6 +696,7 @@ class JourneyEngine:
         self.state.next_stop_name = next_stop.location_name if next_stop else None
         self.state.next_stop_crs = next_stop.crs if next_stop else None
         self.state.next_stop_eta = next_stop.effective_time_str if next_stop else None
+        self.state.next_stop_at_platform = bool(next_stop.is_at_station) if next_stop else False
 
     def _coach_label(self, svc: TrainService) -> str:
         """Format coach count label for notifications (highlighting short formations)."""
