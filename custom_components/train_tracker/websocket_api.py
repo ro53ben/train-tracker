@@ -1,4 +1,4 @@
-"""WebSocket API commands powering the Train Tracker sidebar panel."""
+"""WebSocket API commands powering the multi-user Train Tracker sidebar panel."""
 
 from __future__ import annotations
 
@@ -12,12 +12,47 @@ from .const import DIRECTION_HOMEBOUND, DIRECTION_OUTBOUND, DOMAIN
 from .coordinator import TrainTrackerCoordinator
 
 
-def _get_coordinator(hass: HomeAssistant) -> TrainTrackerCoordinator | None:
-    coordinators: dict[str, TrainTrackerCoordinator] = hass.data.get(DOMAIN, {})
-    for coord in coordinators.values():
-        if isinstance(coord, TrainTrackerCoordinator):
-            return coord
-    return None
+def _get_coordinators(hass: HomeAssistant) -> dict[str, TrainTrackerCoordinator]:
+    raw: dict[str, Any] = hass.data.get(DOMAIN, {})
+    return {
+        entry_id: coord
+        for entry_id, coord in raw.items()
+        if isinstance(coord, TrainTrackerCoordinator)
+    }
+
+
+def _resolve_coordinator(
+    hass: HomeAssistant,
+    entry_id: str | None = None,
+) -> TrainTrackerCoordinator | None:
+    coords = _get_coordinators(hass)
+    if not coords:
+        return None
+    if entry_id and entry_id in coords:
+        return coords[entry_id]
+    return next(iter(coords.values()))
+
+
+def _build_ws_response(
+    hass: HomeAssistant,
+    coord: TrainTrackerCoordinator,
+) -> dict[str, Any]:
+    """Attach the list of all configured commuters to a coordinator snapshot."""
+    coords = _get_coordinators(hass)
+    commuters = [
+        {
+            "entry_id": eid,
+            "commuter_name": c.commuter_name,
+            "home_station": c.home_station,
+            "work_station": c.work_station,
+            "status": c.engine.state.status,
+        }
+        for eid, c in coords.items()
+    ]
+    snapshot = dict(coord.data or coord._build_snapshot())
+    snapshot["selected_entry_id"] = coord.entry.entry_id
+    snapshot["commuters"] = commuters
+    return snapshot
 
 
 @callback
@@ -31,35 +66,45 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_send_update)
 
 
-@websocket_api.websocket_command({vol.Required("type"): "train_tracker/state"})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/state",
+        vol.Optional("entry_id"): str,
+    }
+)
 @callback
 def ws_get_state(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Return the latest Train Tracker snapshot."""
-    coord = _get_coordinator(hass)
+    """Return the latest Train Tracker snapshot for the selected commuter."""
+    coord = _resolve_coordinator(hass, msg.get("entry_id"))
     if coord is None:
         connection.send_error(msg["id"], "not_configured", "Train Tracker is not configured")
         return
-    connection.send_result(msg["id"], coord.data or coord._build_snapshot())
+    connection.send_result(msg["id"], _build_ws_response(hass, coord))
 
 
-@websocket_api.websocket_command({vol.Required("type"): "train_tracker/refresh"})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/refresh",
+        vol.Optional("entry_id"): str,
+    }
+)
 @websocket_api.async_response
 async def ws_refresh(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Force an immediate refresh of live rail boards."""
-    coord = _get_coordinator(hass)
+    """Force an immediate refresh of live rail boards for the selected commuter."""
+    coord = _resolve_coordinator(hass, msg.get("entry_id"))
     if coord is None:
         connection.send_error(msg["id"], "not_configured", "Train Tracker is not configured")
         return
     await coord.async_force_refresh_both()
-    connection.send_result(msg["id"], coord.data or coord._build_snapshot())
+    connection.send_result(msg["id"], _build_ws_response(hass, coord))
 
 
 @websocket_api.websocket_command(
@@ -69,6 +114,7 @@ async def ws_refresh(
         vol.Optional("direction", default=DIRECTION_HOMEBOUND): vol.In(
             [DIRECTION_HOMEBOUND, DIRECTION_OUTBOUND]
         ),
+        vol.Optional("entry_id"): str,
     }
 )
 @websocket_api.async_response
@@ -78,7 +124,7 @@ async def ws_select_option(
     msg: dict[str, Any],
 ) -> None:
     """Lock onto a chosen train option from the sidebar panel."""
-    coord = _get_coordinator(hass)
+    coord = _resolve_coordinator(hass, msg.get("entry_id"))
     if coord is None:
         connection.send_error(msg["id"], "not_configured", "Train Tracker is not configured")
         return
@@ -86,10 +132,15 @@ async def ws_select_option(
     if not ok:
         connection.send_error(msg["id"], "not_found", "Selected train option not found")
         return
-    connection.send_result(msg["id"], coord.data or coord._build_snapshot())
+    connection.send_result(msg["id"], _build_ws_response(hass, coord))
 
 
-@websocket_api.websocket_command({vol.Required("type"): "train_tracker/cancel_journey"})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/cancel_journey",
+        vol.Optional("entry_id"): str,
+    }
+)
 @websocket_api.async_response
 async def ws_cancel_journey(
     hass: HomeAssistant,
@@ -97,15 +148,20 @@ async def ws_cancel_journey(
     msg: dict[str, Any],
 ) -> None:
     """End/cancel active journey tracking."""
-    coord = _get_coordinator(hass)
+    coord = _resolve_coordinator(hass, msg.get("entry_id"))
     if coord is None:
         connection.send_error(msg["id"], "not_configured", "Train Tracker is not configured")
         return
     await coord.async_cancel_journey()
-    connection.send_result(msg["id"], coord.data or coord._build_snapshot())
+    connection.send_result(msg["id"], _build_ws_response(hass, coord))
 
 
-@websocket_api.websocket_command({vol.Required("type"): "train_tracker/stop_at_interchange"})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/stop_at_interchange",
+        vol.Optional("entry_id"): str,
+    }
+)
 @websocket_api.async_response
 async def ws_stop_at_interchange(
     hass: HomeAssistant,
@@ -113,25 +169,30 @@ async def ws_stop_at_interchange(
     msg: dict[str, Any],
 ) -> None:
     """Finish the active journey at the interchange station (e.g. Weybridge)."""
-    coord = _get_coordinator(hass)
+    coord = _resolve_coordinator(hass, msg.get("entry_id"))
     if coord is None:
         connection.send_error(msg["id"], "not_configured", "Train Tracker is not configured")
         return
     await coord.async_stop_at_interchange()
-    connection.send_result(msg["id"], coord.data or coord._build_snapshot())
+    connection.send_result(msg["id"], _build_ws_response(hass, coord))
 
 
-@websocket_api.websocket_command({vol.Required("type"): "train_tracker/send_update"})
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/send_update",
+        vol.Optional("entry_id"): str,
+    }
+)
 @websocket_api.async_response
 async def ws_send_update(
     hass: HomeAssistant,
     connection: websocket_api.ActiveConnection,
     msg: dict[str, Any],
 ) -> None:
-    """Send an on-demand train update to Jo."""
-    coord = _get_coordinator(hass)
+    """Send an on-demand train update to the configured partner."""
+    coord = _resolve_coordinator(hass, msg.get("entry_id"))
     if coord is None:
         connection.send_error(msg["id"], "not_configured", "Train Tracker is not configured")
         return
     await coord.async_send_manual_partner_update()
-    connection.send_result(msg["id"], coord.data or coord._build_snapshot())
+    connection.send_result(msg["id"], _build_ws_response(hass, coord))

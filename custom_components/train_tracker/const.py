@@ -89,11 +89,24 @@ CONN_MISSED = "missed"
 
 # Notification action prefix & IDs
 ACTION_PREFIX = "TRAIN_TRACKER_"
-ACTION_SELECT_PREFIX = "TRAIN_TRACKER_SELECT_"
-ACTION_NOT_TRAVELLING = "TRAIN_TRACKER_NOT_TRAVELLING"
-ACTION_WRONG_TRAIN = "TRAIN_TRACKER_WRONG_TRAIN"
-ACTION_STOP_AT_INTERCHANGE = "TRAIN_TRACKER_STOP_INTERCHANGE"
-ACTION_END_JOURNEY = "TRAIN_TRACKER_END"
+ACTION_SELECT_PREFIX = "SELECT_"
+ACTION_NOT_TRAVELLING = "NOT_TRAVELLING"
+ACTION_WRONG_TRAIN = "WRONG_TRAIN"
+ACTION_STOP_AT_INTERCHANGE = "STOP_INTERCHANGE"
+ACTION_END_JOURNEY = "END"
+
+
+def build_action_id(entry_id: str, suffix: str) -> str:
+    """Build a commuter-scoped Companion App notification action ID."""
+    return f"{ACTION_PREFIX}{entry_id}_{suffix}"
+
+
+def parse_action_id(action: str, entry_id: str) -> str | None:
+    """Extract suffix if action belongs to entry_id, else None."""
+    prefix = f"{ACTION_PREFIX}{entry_id}_"
+    if action.startswith(prefix):
+        return action.removeprefix(prefix)
+    return None
 
 # Sidebar panel registration
 PANEL_URL_PATH = "train-tracker"

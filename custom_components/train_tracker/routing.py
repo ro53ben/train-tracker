@@ -236,12 +236,12 @@ def build_route_recommendation(
     direction: str,
     origin_crs: str,
     destination_crs: str,
-    primary_via: str,
-    fallback_via: str,
-    origin_to_primary: list[TrainService],
-    primary_to_dest: list[TrainService],
-    origin_to_fallback: list[TrainService],
-    fallback_to_dest: list[TrainService],
+    primary_via: str = "",
+    fallback_via: str = "",
+    origin_to_primary: list[TrainService] | None = None,
+    primary_to_dest: list[TrainService] | None = None,
+    origin_to_fallback: list[TrainService] | None = None,
+    fallback_to_dest: list[TrainService] | None = None,
     direct_services: list[TrainService] | None = None,
     min_change_sec: int = DEFAULT_MIN_CHANGE_SEC,
     door_close_sec: int = DEFAULT_DOOR_CLOSE_SEC,
@@ -249,8 +249,12 @@ def build_route_recommendation(
 ) -> RouteRecommendation:
     """Build ranked multi-leg + direct commute options and recommend the best corridor."""
     options: list[JourneyOption] = []
+    origin_to_primary = origin_to_primary or []
+    primary_to_dest = primary_to_dest or []
+    origin_to_fallback = origin_to_fallback or []
+    fallback_to_dest = fallback_to_dest or []
 
-    # 1. Direct trains (e.g., Waterloo -> Addlestone via Staines/VIR, or vice versa)
+    # 1. Direct trains (e.g., Waterloo -> Addlestone via Staines/VIR, or Addlestone -> Egham)
     seen_direct_ids: set[str] = set()
     for svc in direct_services or []:
         if svc.is_cancelled or not svc.calls_at(destination_crs):
@@ -259,12 +263,12 @@ def build_route_recommendation(
         final_arr = _service_arrival_at(svc, destination_crs)
         via_label = (
             f"Direct via {station_name(fallback_via)}"
-            if svc.calls_at(fallback_via)
+            if fallback_via and svc.calls_at(fallback_via)
             else f"Direct via {station_name(primary_via)}"
-            if svc.calls_at(primary_via)
+            if primary_via and svc.calls_at(primary_via)
             else "Direct"
         )
-        corridor = "fallback" if svc.calls_at(fallback_via) else "direct"
+        corridor = "fallback" if (fallback_via and svc.calls_at(fallback_via)) else "direct"
         options.append(
             JourneyOption(
                 option_id=f"direct:{svc.service_id}",
@@ -284,35 +288,38 @@ def build_route_recommendation(
             )
         )
 
-    # 2. Primary corridor (via WYB) — skip services already included as direct
-    primary_leg1 = [s for s in origin_to_primary if s.service_id not in seen_direct_ids]
-    primary_options = _stitch_corridor_options(
-        leg1_services=primary_leg1,
-        leg2_services=primary_to_dest,
-        interchange_crs=primary_via,
-        destination_crs=destination_crs,
-        corridor="primary",
-        route_label=f"Via {station_name(primary_via)}",
-        min_change_sec=min_change_sec,
-        door_close_sec=door_close_sec,
-    )
-    options.extend(primary_options)
+    # 2. Primary corridor (optional, e.g. via WYB) — skip services already included as direct
+    primary_options: list[JourneyOption] = []
+    if primary_via:
+        primary_leg1 = [s for s in origin_to_primary if s.service_id not in seen_direct_ids]
+        primary_options = _stitch_corridor_options(
+            leg1_services=primary_leg1,
+            leg2_services=primary_to_dest,
+            interchange_crs=primary_via,
+            destination_crs=destination_crs,
+            corridor="primary",
+            route_label=f"Via {station_name(primary_via)}",
+            min_change_sec=min_change_sec,
+            door_close_sec=door_close_sec,
+        )
+        options.extend(primary_options)
 
-    # 3. Fallback corridor (via VIR)
-    fallback_leg1 = [s for s in origin_to_fallback if s.service_id not in seen_direct_ids]
-    fallback_options = _stitch_corridor_options(
-        leg1_services=fallback_leg1,
-        leg2_services=fallback_to_dest,
-        interchange_crs=fallback_via,
-        destination_crs=destination_crs,
-        corridor="fallback",
-        route_label=f"Via {station_name(fallback_via)}",
-        min_change_sec=min_change_sec,
-        door_close_sec=door_close_sec,
-    )
-    options.extend(fallback_options)
+    # 3. Fallback corridor (optional, e.g. via VIR)
+    if fallback_via:
+        fallback_leg1 = [s for s in origin_to_fallback if s.service_id not in seen_direct_ids]
+        fallback_options = _stitch_corridor_options(
+            leg1_services=fallback_leg1,
+            leg2_services=fallback_to_dest,
+            interchange_crs=fallback_via,
+            destination_crs=destination_crs,
+            corridor="fallback",
+            route_label=f"Via {station_name(fallback_via)}",
+            min_change_sec=min_change_sec,
+            door_close_sec=door_close_sec,
+        )
+        options.extend(fallback_options)
 
-    # Detect primary corridor disruption
+    # Detect primary corridor disruption (only meaningful when a primary interchange is configured)
     primary_cancelled_l1 = sum(1 for s in origin_to_primary[:3] if s.is_cancelled)
     primary_cancelled_l2 = sum(1 for s in primary_to_dest[:3] if s.is_cancelled)
     primary_viable = [o for o in primary_options if o.is_viable]
@@ -321,13 +328,13 @@ def build_route_recommendation(
     ]
 
     disruption_reasons: list[str] = []
-    for svc in (*origin_to_primary[:3], *primary_to_dest[:3]):
+    for svc in (*origin_to_primary[:3], *primary_to_dest[:3], *(direct_services or [])[:3]):
         if svc.cancel_reason and svc.cancel_reason not in disruption_reasons:
             disruption_reasons.append(svc.cancel_reason)
         elif svc.delay_reason and svc.delay_reason not in disruption_reasons:
             disruption_reasons.append(svc.delay_reason)
 
-    primary_disrupted = (
+    primary_disrupted = bool(primary_via) and (
         not primary_viable
         or primary_cancelled_l1 >= 2
         or primary_cancelled_l2 >= 2

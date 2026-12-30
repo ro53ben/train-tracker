@@ -13,6 +13,7 @@ class TrainTrackerPanel extends HTMLElement {
     this._loading = true;
     this._refreshing = false;
     this._error = null;
+    this._selectedEntryId = window.localStorage.getItem("train_tracker_entry_id") || null;
     this._direction = new Date().getHours() < 13 ? "outbound" : "homebound";
     this._pollTimer = null;
   }
@@ -50,7 +51,12 @@ class TrainTrackerPanel extends HTMLElement {
       this._render();
     }
     try {
-      this._state = await this._hass.callWS({ type: "train_tracker/state" });
+      const msg = { type: "train_tracker/state" };
+      if (this._selectedEntryId) msg.entry_id = this._selectedEntryId;
+      this._state = await this._hass.callWS(msg);
+      if (this._state?.selected_entry_id) {
+        this._selectedEntryId = this._state.selected_entry_id;
+      }
       this._error = null;
     } catch (err) {
       this._error = err?.message || "Unable to load Train Tracker state.";
@@ -65,7 +71,12 @@ class TrainTrackerPanel extends HTMLElement {
     this._refreshing = true;
     this._render();
     try {
-      this._state = await this._hass.callWS({ type, ...payload });
+      const msg = { type, ...payload };
+      if (this._selectedEntryId) msg.entry_id = this._selectedEntryId;
+      this._state = await this._hass.callWS(msg);
+      if (this._state?.selected_entry_id) {
+        this._selectedEntryId = this._state.selected_entry_id;
+      }
       this._error = null;
     } catch (err) {
       this._error = err?.message || "Action failed.";
@@ -73,6 +84,31 @@ class TrainTrackerPanel extends HTMLElement {
       this._refreshing = false;
       this._render();
     }
+  }
+
+  _renderCommuterSwitcher() {
+    const commuters = this._state?.commuters || [];
+    if (commuters.length <= 1) return "";
+    const pills = commuters
+      .map((c) => {
+        const active = c.entry_id === this._selectedEntryId;
+        const trackingDot =
+          c.status === "tracking" ? `<span class="live-dot" title="Tracking active"></span>` : "";
+        return `
+          <button
+            class="commuter-pill ${active ? "active" : ""}"
+            data-entry-id="${this._escape(c.entry_id)}"
+          >
+            ${trackingDot}
+            <span>${this._escape(c.commuter_name)}</span>
+            <span class="pill-route">${this._escape(c.home_station)} ↔ ${this._escape(
+          c.work_station
+        )}</span>
+          </button>
+        `;
+      })
+      .join("");
+    return `<div class="commuter-bar">${pills}</div>`;
   }
 
   _formatMargin(sec) {
@@ -651,12 +687,46 @@ class TrainTrackerPanel extends HTMLElement {
         .log-row { display: flex; align-items: center; gap: 8px; font-size: 0.84rem; }
         .log-time { font-family: monospace; color: var(--secondary-text-color, #aaa); }
         .empty { text-align: center; color: var(--secondary-text-color, #aaa); }
+        .commuter-bar {
+          display: flex;
+          gap: 8px;
+          flex-wrap: wrap;
+        }
+        .commuter-pill {
+          display: inline-flex;
+          align-items: center;
+          gap: 6px;
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.14));
+          background: var(--card-background-color, #1c1c1c);
+          color: var(--primary-text-color, #eee);
+          padding: 8px 14px;
+          border-radius: 999px;
+          font-size: 0.9rem;
+          font-weight: 500;
+          cursor: pointer;
+        }
+        .commuter-pill.active {
+          border-color: var(--primary-color, #03a9f4);
+          background: rgba(3, 169, 244, 0.18);
+        }
+        .pill-route {
+          font-size: 0.78rem;
+          color: var(--secondary-text-color, #aaa);
+        }
+        .live-dot {
+          width: 8px;
+          height: 8px;
+          border-radius: 50%;
+          background: var(--success-color, #4caf50);
+        }
       </style>
 
       <header class="topbar">
         <div class="topbar-left">
           ${this._narrow ? `<ha-menu-button></ha-menu-button>` : ""}
-          <h1>Train Tracker</h1>
+          <h1>Train Tracker${
+            cfg.commuter_name ? ` — ${this._escape(cfg.commuter_name)}` : ""
+          }</h1>
         </div>
         <button class="btn btn-ghost" data-action="refresh" ${this._refreshing ? "disabled" : ""}>
           ${this._refreshing ? "Refreshing…" : "Refresh"}
@@ -664,6 +734,7 @@ class TrainTrackerPanel extends HTMLElement {
       </header>
 
       <main class="container">
+        ${this._renderCommuterSwitcher()}
         ${this._error ? `<div class="alert-banner alert-danger">${this._escape(this._error)}</div>` : ""}
 
         ${this._renderActiveJourney(journey)}
@@ -673,7 +744,7 @@ class TrainTrackerPanel extends HTMLElement {
             class="tab-btn ${this._direction === "outbound" ? "active" : ""}"
             data-direction="outbound"
           >
-            Morning (${this._escape(homeCrs)} → ${this._escape(workCrs)})
+            Outbound (${this._escape(homeCrs)} → ${this._escape(workCrs)})
           </button>
           <button
             class="tab-btn ${this._direction === "homebound" ? "active" : ""}"
@@ -699,6 +770,15 @@ class TrainTrackerPanel extends HTMLElement {
       menuBtn.hass = this._hass;
       menuBtn.narrow = this._narrow;
     }
+
+    // Wire up commuter switcher
+    this.shadowRoot.querySelectorAll("[data-entry-id]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._selectedEntryId = btn.getAttribute("data-entry-id");
+        window.localStorage.setItem("train_tracker_entry_id", this._selectedEntryId);
+        this._fetchState();
+      });
+    });
 
     // Wire up buttons
     this.shadowRoot.querySelectorAll("[data-direction]").forEach((btn) => {

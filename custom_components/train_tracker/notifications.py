@@ -14,6 +14,7 @@ from .const import (
     ACTION_STOP_AT_INTERCHANGE,
     ACTION_WRONG_TRAIN,
     PANEL_URL_PATH,
+    build_action_id,
 )
 from .journey import NotificationEvent
 
@@ -39,10 +40,12 @@ class NotificationDispatcher:
         hass: HomeAssistant,
         commuter_service: str,
         partner_service: str,
+        entry_id: str = "default",
     ) -> None:
         self._hass = hass
         self._commuter_service = commuter_service
         self._partner_service = partner_service
+        self._entry_id = entry_id
 
     async def async_dispatch_all(self, events: list[NotificationEvent]) -> None:
         """Send all generated NotificationEvents."""
@@ -60,9 +63,10 @@ class NotificationDispatcher:
             return
 
         domain, service = parsed
+        base_tag = event.tag or f"train_tracker_{event.kind}"
         data_payload: dict[str, Any] = {
-            "tag": event.tag or f"train_tracker_{event.kind}",
-            "group": "train_tracker",
+            "tag": f"{base_tag}_{self._entry_id}",
+            "group": f"train_tracker_{self._entry_id}",
             "clickAction": f"/{PANEL_URL_PATH}",
             "url": f"/{PANEL_URL_PATH}",
         }
@@ -93,7 +97,7 @@ class NotificationDispatcher:
             )
 
     def _build_actions(self, event: NotificationEvent) -> list[dict[str, str]]:
-        """Build HA Companion App actionable buttons based on event kind."""
+        """Build HA Companion App actionable buttons scoped to this commuter entry."""
         if event.kind == "prompt":
             actions: list[dict[str, str]] = []
             for idx, opt in enumerate(event.options[:2]):
@@ -102,13 +106,13 @@ class NotificationDispatcher:
                 via = opt.interchange_crs or "Direct"
                 actions.append(
                     {
-                        "action": f"{ACTION_SELECT_PREFIX}{idx}",
+                        "action": build_action_id(self._entry_id, f"{ACTION_SELECT_PREFIX}{idx}"),
                         "title": f"{dep}{plat} ({via})",
                     }
                 )
             actions.append(
                 {
-                    "action": ACTION_NOT_TRAVELLING,
+                    "action": build_action_id(self._entry_id, ACTION_NOT_TRAVELLING),
                     "title": "Not travelling",
                 }
             )
@@ -117,12 +121,12 @@ class NotificationDispatcher:
         if event.kind == "gps_guess":
             return [
                 {
-                    "action": ACTION_WRONG_TRAIN,
+                    "action": build_action_id(self._entry_id, ACTION_WRONG_TRAIN),
                     "title": "Wrong train",
                     "uri": f"/{PANEL_URL_PATH}",
                 },
                 {
-                    "action": ACTION_END_JOURNEY,
+                    "action": build_action_id(self._entry_id, ACTION_END_JOURNEY),
                     "title": "Not on train",
                 },
             ]
@@ -130,7 +134,7 @@ class NotificationDispatcher:
         if event.kind == "connection_risk":
             return [
                 {
-                    "action": ACTION_STOP_AT_INTERCHANGE,
+                    "action": build_action_id(self._entry_id, ACTION_STOP_AT_INTERCHANGE),
                     "title": "Stop at interchange",
                 },
                 {

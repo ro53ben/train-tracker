@@ -171,3 +171,34 @@ def test_morning_advisor_recommends_virginia_water_when_weybridge_disrupted() ->
     assert rec.recommended_corridor == "fallback"
     assert "Virginia Water" in rec.headline
     assert "Points failure" in (rec.disruption_summary or "")
+
+
+def test_direct_only_route_without_interchanges_for_frazer_asn_egh() -> None:
+    direct = [
+        _svc(
+            "asn_egh_1",
+            "ASN",
+            "08:07",
+            [
+                ("CHY", "Chertsey", "08:11"),
+                ("VIR", "Virginia Water", "08:17"),
+                ("EGH", "Egham", "08:21"),
+            ],
+            platform="2",
+        )
+    ]
+    rec = build_route_recommendation(
+        direction=DIRECTION_OUTBOUND,
+        origin_crs="ASN",
+        destination_crs="EGH",
+        primary_via="",
+        fallback_via="",
+        direct_services=direct,
+    )
+    assert rec.primary_disrupted is False
+    assert rec.recommended_corridor == "direct"
+    assert len(rec.options) == 1
+    assert rec.options[0].destination_arrival == "08:21"
+    assert rec.options[0].total_duration_min == 14
+    assert "Direct" in rec.headline
+

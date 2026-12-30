@@ -2,29 +2,29 @@
   "config": {
     "step": {
       "user": {
-        "title": "Set up Train Tracker",
-        "description": "Connect to the UK Rail Data Marketplace (Live Departure Board REST API) and configure your commute stations and notifications.",
+        "title": "Add Train Tracker Commuter",
+        "description": "{api_key_note}\n\nLeave Primary/Fallback Interchange blank for direct routes (e.g. ASN ↔ EGH).",
         "data": {
-          "departures_api_key": "Live Departure Board API Key (Consumer Key)",
-          "service_details_api_key": "Service Details API Key (optional, recommended for in-flight tracking)",
-          "commuter_name": "Commuter Name",
+          "commuter_name": "Commuter Name (e.g. Ben or Frazer)",
           "tracker_entity": "Commuter Device Tracker / Person Entity",
-          "commuter_notify_service": "Commuter Notify Service (e.g. notify.mobile_app_ben)",
-          "partner_notify_service": "Partner Notify Service (e.g. notify.mobile_app_jo_phone)",
+          "commuter_notify_service": "Commuter Notify Service (e.g. notify.mobile_app_ben_phone)",
+          "partner_notify_service": "Partner Notify Service (optional, homebound updates only)",
           "home_station": "Home Station CRS (e.g. ASN)",
-          "work_station": "Work Station CRS (e.g. WAT)",
-          "primary_via": "Primary Interchange CRS (e.g. WYB)",
-          "fallback_via": "Fallback Interchange CRS (e.g. VIR)"
+          "work_station": "Destination / Work Station CRS (e.g. WAT or EGH)",
+          "primary_via": "Primary Interchange CRS (optional, e.g. WYB — blank for direct)",
+          "fallback_via": "Fallback Interchange CRS (optional, e.g. VIR — blank for direct)",
+          "departures_api_key": "Live Departure Board API Key (blank to reuse shared key)",
+          "service_details_api_key": "Service Details API Key (optional)"
         }
       }
     },
     "error": {
-      "invalid_auth": "Invalid API key or missing Live Departure Board subscription on Rail Data Marketplace.",
+      "invalid_auth": "Invalid API key or missing subscription on Rail Data Marketplace.",
       "cannot_connect": "Could not reach api1.raildata.org.uk. Check network access and try again.",
       "unknown": "Unexpected error occurred."
     },
     "abort": {
-      "already_configured": "This commute route is already configured."
+      "already_configured": "This commuter and route is already configured."
     }
   },
   "options": {
@@ -32,11 +32,14 @@
       "init": {
         "title": "Train Tracker Options",
         "data": {
+          "departures_api_key": "Live Departure Board API Key (blank to reuse shared key)",
           "service_details_api_key": "Service Details API Key (optional)",
           "tracker_entity": "Commuter Device Tracker / Person Entity",
           "commuter_notify_service": "Commuter Notify Service",
-          "partner_notify_service": "Partner Notify Service",
-          "approach_radius_m": "Waterloo Approach Radius (metres)",
+          "partner_notify_service": "Partner Notify Service (optional)",
+          "primary_via": "Primary Interchange CRS (optional)",
+          "fallback_via": "Fallback Interchange CRS (optional)",
+          "approach_radius_m": "Destination Approach Radius (metres)",
           "response_timeout_min": "Prompt Timeout Before GPS Auto-Guess (minutes)",
           "min_change_sec": "Minimum Platform Change Time (seconds)",
           "door_close_sec": "Door-Close Cutoff Before Departure (seconds)",

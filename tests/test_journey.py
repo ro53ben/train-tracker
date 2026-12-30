@@ -5,6 +5,8 @@ from __future__ import annotations
 from datetime import datetime
 
 from custom_components.train_tracker.const import (
+    ACTION_NOT_TRAVELLING,
+    ACTION_SELECT_PREFIX,
     CONN_MISSED,
     CONN_TIGHT,
     DIRECTION_HOMEBOUND,
@@ -16,6 +18,8 @@ from custom_components.train_tracker.const import (
     STATE_IDLE,
     STATE_TRACKING,
     STATIONS,
+    build_action_id,
+    parse_action_id,
 )
 from custom_components.train_tracker.journey import JourneyEngine
 from custom_components.train_tracker.models import CallingPoint, GpsFix, JourneyOption, TrainService
@@ -207,3 +211,14 @@ def test_dismiss_prompt_snoozes_reprompting() -> None:
         homebound_options=[opt],
     )
     assert events == []
+
+
+def test_action_ids_are_scoped_per_commuter_entry() -> None:
+    ben_act = build_action_id("entry_ben", f"{ACTION_SELECT_PREFIX}0")
+    frazer_act = build_action_id("entry_frazer", ACTION_NOT_TRAVELLING)
+
+    assert parse_action_id(ben_act, "entry_ben") == "SELECT_0"
+    assert parse_action_id(ben_act, "entry_frazer") is None
+    assert parse_action_id(frazer_act, "entry_frazer") == ACTION_NOT_TRAVELLING
+    assert parse_action_id(frazer_act, "entry_ben") is None
+

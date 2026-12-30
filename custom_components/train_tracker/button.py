@@ -74,7 +74,10 @@ class TrainTrackerButton(CoordinatorEntity[TrainTrackerCoordinator], ButtonEntit
         self._attr_unique_id = f"{entry.entry_id}_{description.key}"
         self._attr_device_info = DeviceInfo(
             identifiers={(DOMAIN, entry.entry_id)},
-            name=f"Train Tracker ({coordinator.home_station} ↔ {coordinator.work_station})",
+            name=(
+                f"Train Tracker ({coordinator.commuter_name}: "
+                f"{coordinator.home_station} ↔ {coordinator.work_station})"
+            ),
             manufacturer="UK National Rail (Darwin)",
             model="Commute Tracker",
         )

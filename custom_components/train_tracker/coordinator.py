@@ -47,12 +47,10 @@ from .const import (
     DEFAULT_DOOR_CLOSE_SEC,
     DEFAULT_EVENING_END_HOUR,
     DEFAULT_EVENING_START_HOUR,
-    DEFAULT_FALLBACK_VIA,
     DEFAULT_HOME_STATION,
     DEFAULT_MIN_CHANGE_SEC,
     DEFAULT_MORNING_END_HOUR,
     DEFAULT_MORNING_START_HOUR,
-    DEFAULT_PRIMARY_VIA,
     DEFAULT_RESPONSE_TIMEOUT_MIN,
     DEFAULT_SERVICE_DETAILS_URL,
     DEFAULT_WORK_STATION,
@@ -65,6 +63,7 @@ from .const import (
     POLL_IDLE_SEC,
     STATE_AWAITING_CONFIRMATION,
     STATE_TRACKING,
+    parse_action_id,
     station_name,
 )
 from .journey import JourneyEngine, NotificationEvent
@@ -76,6 +75,41 @@ from .routing import build_route_recommendation
 _LOGGER = logging.getLogger(__name__)
 
 
+def resolve_shared_api_keys(
+    hass: HomeAssistant,
+    entry: ConfigEntry | None = None,
+) -> tuple[str, str, str, str]:
+    """Return (dep_key, svc_key, dep_url, svc_url), inheriting shared keys from existing entries."""
+    dep_key = ""
+    svc_key = ""
+    dep_url = DEFAULT_DEPARTURES_URL
+    svc_url = DEFAULT_SERVICE_DETAILS_URL
+
+    if entry is not None:
+        cfg = {**entry.data, **entry.options}
+        dep_key = str(cfg.get(CONF_DEPARTURES_API_KEY) or "").strip()
+        svc_key = str(cfg.get(CONF_SERVICE_DETAILS_API_KEY) or "").strip()
+        dep_url = str(cfg.get(CONF_DEPARTURES_URL) or DEFAULT_DEPARTURES_URL).strip()
+        svc_url = str(cfg.get(CONF_SERVICE_DETAILS_URL) or DEFAULT_SERVICE_DETAILS_URL).strip()
+
+    for other in hass.config_entries.async_entries(DOMAIN):
+        if entry is not None and other.entry_id == entry.entry_id:
+            continue
+        other_cfg = {**other.data, **other.options}
+        if not dep_key:
+            dep_key = str(other_cfg.get(CONF_DEPARTURES_API_KEY) or "").strip()
+            if dep_key and other_cfg.get(CONF_DEPARTURES_URL):
+                dep_url = str(other_cfg[CONF_DEPARTURES_URL]).strip()
+        if not svc_key:
+            svc_key = str(other_cfg.get(CONF_SERVICE_DETAILS_API_KEY) or "").strip()
+            if svc_key and other_cfg.get(CONF_SERVICE_DETAILS_URL):
+                svc_url = str(other_cfg[CONF_SERVICE_DETAILS_URL]).strip()
+        if dep_key and svc_key:
+            break
+
+    return dep_key, svc_key, dep_url, svc_url
+
+
 class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     """Coordinates live rail data, GPS approach detection, journey tracking, and alerts."""
 
@@ -83,10 +117,17 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.entry = entry
         cfg = {**entry.data, **entry.options}
 
-        self.home_station: str = cfg.get(CONF_HOME_STATION, DEFAULT_HOME_STATION).upper()
-        self.work_station: str = cfg.get(CONF_WORK_STATION, DEFAULT_WORK_STATION).upper()
-        self.primary_via: str = cfg.get(CONF_PRIMARY_VIA, DEFAULT_PRIMARY_VIA).upper()
-        self.fallback_via: str = cfg.get(CONF_FALLBACK_VIA, DEFAULT_FALLBACK_VIA).upper()
+        self.commuter_name: str = str(
+            cfg.get(CONF_COMMUTER_NAME) or DEFAULT_COMMUTER_NAME
+        ).strip()
+        self.home_station: str = (
+            str(cfg.get(CONF_HOME_STATION, DEFAULT_HOME_STATION)).strip().upper()
+        )
+        self.work_station: str = (
+            str(cfg.get(CONF_WORK_STATION, DEFAULT_WORK_STATION)).strip().upper()
+        )
+        self.primary_via: str = str(cfg.get(CONF_PRIMARY_VIA) or "").strip().upper()
+        self.fallback_via: str = str(cfg.get(CONF_FALLBACK_VIA) or "").strip().upper()
         self.tracker_entity: str = cfg.get(CONF_TRACKER_ENTITY, "")
         self.min_change_sec: int = int(cfg.get(CONF_MIN_CHANGE_SEC, DEFAULT_MIN_CHANGE_SEC))
         self.door_close_sec: int = int(cfg.get(CONF_DOOR_CLOSE_SEC, DEFAULT_DOOR_CLOSE_SEC))
@@ -99,17 +140,18 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self.evening_end_hour: int = int(cfg.get(CONF_EVENING_END_HOUR, DEFAULT_EVENING_END_HOUR))
 
+        dep_key, svc_key, dep_url, svc_url = resolve_shared_api_keys(hass, entry)
         session = async_get_clientsession(hass)
         self.client = RailDataClient(
             session=session,
-            departures_api_key=cfg[CONF_DEPARTURES_API_KEY],
-            service_details_api_key=cfg.get(CONF_SERVICE_DETAILS_API_KEY, ""),
-            departures_url=cfg.get(CONF_DEPARTURES_URL, DEFAULT_DEPARTURES_URL),
-            service_details_url=cfg.get(CONF_SERVICE_DETAILS_URL, DEFAULT_SERVICE_DETAILS_URL),
+            departures_api_key=dep_key,
+            service_details_api_key=svc_key,
+            departures_url=dep_url,
+            service_details_url=svc_url,
         )
 
         self.engine = JourneyEngine(
-            commuter_name=cfg.get(CONF_COMMUTER_NAME, DEFAULT_COMMUTER_NAME),
+            commuter_name=self.commuter_name,
             home_station=self.home_station,
             work_station=self.work_station,
             primary_via=self.primary_via,
@@ -127,6 +169,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             hass=hass,
             commuter_service=cfg.get(CONF_COMMUTER_NOTIFY_SERVICE, ""),
             partner_service=cfg.get(CONF_PARTNER_NOTIFY_SERVICE, ""),
+            entry_id=entry.entry_id,
         )
 
         self.homebound_rec: RouteRecommendation | None = None
@@ -233,19 +276,20 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     @callback
     def _handle_notification_action(self, event: Event) -> None:
         action = str(event.data.get("action") or "")
-        if not action.startswith("TRAIN_TRACKER_"):
+        suffix = parse_action_id(action, self.entry.entry_id)
+        if suffix is None:
             return
-        self.hass.async_create_task(self._async_process_notification_action(action))
+        self.hass.async_create_task(self._async_process_notification_action(suffix))
 
-    async def _async_process_notification_action(self, action: str) -> None:
-        if action == ACTION_NOT_TRAVELLING:
+    async def _async_process_notification_action(self, suffix: str) -> None:
+        if suffix == ACTION_NOT_TRAVELLING:
             await self.async_dismiss_prompt()
-        elif action == ACTION_END_JOURNEY:
+        elif suffix == ACTION_END_JOURNEY:
             await self.async_cancel_journey()
-        elif action == ACTION_STOP_AT_INTERCHANGE:
+        elif suffix == ACTION_STOP_AT_INTERCHANGE:
             await self.async_stop_at_interchange()
-        elif action.startswith(ACTION_SELECT_PREFIX):
-            idx_str = action.removeprefix(ACTION_SELECT_PREFIX)
+        elif suffix.startswith(ACTION_SELECT_PREFIX):
+            idx_str = suffix.removeprefix(ACTION_SELECT_PREFIX)
             try:
                 idx = int(idx_str)
             except ValueError:
@@ -333,25 +377,33 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         direction: str,
         now: datetime,
     ) -> RouteRecommendation:
-        """Query Darwin departure boards for both primary (WYB) and fallback (VIR) corridors."""
+        """Query Darwin departure boards for direct + configured interchange corridors."""
         if direction == DIRECTION_HOMEBOUND:
             origin, dest = self.work_station, self.home_station
         else:
             origin, dest = self.home_station, self.work_station
 
-        (
-            origin_to_primary,
-            primary_to_dest,
-            origin_to_fallback,
-            fallback_to_dest,
-            direct_services,
-        ) = await asyncio.gather(
-            self.client.async_get_departures(origin, filter_crs=self.primary_via, num_rows=12),
-            self.client.async_get_departures(self.primary_via, filter_crs=dest, num_rows=12),
-            self.client.async_get_departures(origin, filter_crs=self.fallback_via, num_rows=10),
-            self.client.async_get_departures(self.fallback_via, filter_crs=dest, num_rows=10),
-            self.client.async_get_departures(origin, filter_crs=dest, num_rows=10),
-        )
+        coros: dict[str, Any] = {
+            "direct": self.client.async_get_departures(origin, filter_crs=dest, num_rows=10),
+        }
+        if self.primary_via:
+            coros["o2p"] = self.client.async_get_departures(
+                origin, filter_crs=self.primary_via, num_rows=10
+            )
+            coros["p2d"] = self.client.async_get_departures(
+                self.primary_via, filter_crs=dest, num_rows=10
+            )
+        if self.fallback_via:
+            coros["o2f"] = self.client.async_get_departures(
+                origin, filter_crs=self.fallback_via, num_rows=10
+            )
+            coros["f2d"] = self.client.async_get_departures(
+                self.fallback_via, filter_crs=dest, num_rows=10
+            )
+
+        keys = list(coros.keys())
+        values = await asyncio.gather(*coros.values())
+        fetched = dict(zip(keys, values, strict=True))
 
         return build_route_recommendation(
             direction=direction,
@@ -359,11 +411,11 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             destination_crs=dest,
             primary_via=self.primary_via,
             fallback_via=self.fallback_via,
-            origin_to_primary=origin_to_primary,
-            primary_to_dest=primary_to_dest,
-            origin_to_fallback=origin_to_fallback,
-            fallback_to_dest=fallback_to_dest,
-            direct_services=direct_services,
+            origin_to_primary=fetched.get("o2p", []),
+            primary_to_dest=fetched.get("p2d", []),
+            origin_to_fallback=fetched.get("o2f", []),
+            fallback_to_dest=fetched.get("f2d", []),
+            direct_services=fetched.get("direct", []),
             min_change_sec=self.min_change_sec,
             door_close_sec=self.door_close_sec,
             now=now,
@@ -405,18 +457,21 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _build_snapshot(self) -> dict[str, Any]:
         return {
+            "entry_id": self.entry.entry_id,
             "journey": self.engine.state.to_dict(),
             "homebound": self.homebound_rec.to_dict() if self.homebound_rec else None,
             "outbound": self.outbound_rec.to_dict() if self.outbound_rec else None,
             "config": {
+                "entry_id": self.entry.entry_id,
+                "commuter_name": self.commuter_name,
                 "home_station": self.home_station,
                 "home_station_name": station_name(self.home_station),
                 "work_station": self.work_station,
                 "work_station_name": station_name(self.work_station),
                 "primary_via": self.primary_via,
-                "primary_via_name": station_name(self.primary_via),
+                "primary_via_name": station_name(self.primary_via) if self.primary_via else "",
                 "fallback_via": self.fallback_via,
-                "fallback_via_name": station_name(self.fallback_via),
+                "fallback_via_name": station_name(self.fallback_via) if self.fallback_via else "",
                 "has_service_details_key": self.client.has_service_details_key,
             },
         }
