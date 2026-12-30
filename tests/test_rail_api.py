@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 from custom_components.train_tracker.rail_api import (
+    find_staff_service_by_rid,
     parse_departure_board,
     parse_service_details,
     parse_staff_board,
@@ -160,4 +161,59 @@ def test_parse_staff_board_handles_iso_times_rid_and_skips_arrivals_and_passes()
     assert svc.calls_at("CLJ") is False  # passing point excluded
     assert svc.calls_at("SUR") is True
     assert svc.calling_point("WYB").effective_time_str == "17:51"
+
+
+def test_find_staff_service_by_rid_tracks_inflight_previous_locations_and_arrivals() -> None:
+    payload = {
+        "locationName": "Weybridge",
+        "crs": "WYB",
+        "trainServices": [
+            {
+                "rid": "202612301920001",
+                "sta": "2026-12-30T19:58:00",
+                "eta": "2026-12-30T19:58:00",
+                "std": "2026-12-30T19:58:30",
+                "etd": "2026-12-30T19:58:30",
+                "origin": [{"locationName": "London Waterloo", "crs": "WAT"}],
+                "destination": [{"locationName": "Woking", "crs": "WOK"}],
+                "previousLocations": [
+                    {
+                        "locationName": "London Waterloo",
+                        "crs": "WAT",
+                        "std": "2026-12-30T19:20:00",
+                        "atd": "2026-12-30T19:19:00",
+                    },
+                    {
+                        "locationName": "Vauxhall",
+                        "crs": "VXH",
+                        "std": "2026-12-30T19:22:00",
+                        "atd": "2026-12-30T19:22:00",
+                    },
+                    {
+                        "locationName": "Surbiton",
+                        "crs": "SUR",
+                        "std": "2026-12-30T19:44:00",
+                        "etd": "2026-12-30T19:44:00",
+                    },
+                ],
+                "subsequentLocations": [
+                    {
+                        "locationName": "Woking",
+                        "crs": "WOK",
+                        "sta": "2026-12-30T20:08:00",
+                        "eta": "2026-12-30T20:08:00",
+                    }
+                ],
+            }
+        ],
+    }
+
+    svc = find_staff_service_by_rid(payload, board_crs="WYB", rid="202612301920001")
+    assert svc is not None
+    assert svc.calling_point("WAT").has_passed is True
+    assert svc.calling_point("VXH").has_passed is True
+    # Surbiton is still upcoming (no atd/ata, only etd) -> must NOT be marked passed!
+    assert svc.calling_point("SUR").has_passed is False
+    assert svc.calling_point("WYB").has_passed is False
+
 

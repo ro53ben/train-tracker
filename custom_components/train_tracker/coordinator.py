@@ -338,9 +338,20 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             # Update active locked train if tracking
             if self.engine.state.status == STATE_TRACKING and self.engine.state.active_service:
+                opt = self.engine.state.active_option
+                target_board = (
+                    opt.interchange_crs
+                    if (
+                        self.engine.state.active_leg_index == 1
+                        and opt
+                        and opt.interchange_crs
+                    )
+                    else self.engine.state.destination_crs
+                )
                 updated_active = await self._async_refresh_service(
                     self.engine.state.active_service,
                     require_same_board=False,
+                    downstream_crs=target_board,
                 )
                 updated_conn = None
                 if self.engine.state.connecting_service:
@@ -430,12 +441,34 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         service: TrainService,
         *,
         require_same_board: bool = True,
+        downstream_crs: str | None = None,
     ) -> TrainService | None:
-        """Refresh a single tracked service via Service Details or board fallback."""
+        """Refresh a single tracked service via Service Details or live downstream board."""
         if self.client.has_service_details_key:
             detailed = await self.client.async_get_service_details(service.service_id)
             if detailed is not None:
                 return detailed
+
+        def _preserve_origin(cand: TrainService) -> TrainService:
+            return TrainService(
+                service_id=cand.service_id,
+                origin_crs=cand.origin_crs,
+                origin_name=cand.origin_name,
+                destination_crs=cand.destination_crs,
+                destination_name=cand.destination_name,
+                std=service.std,
+                etd=service.etd,
+                sta=cand.sta,
+                eta=cand.eta,
+                platform=service.platform,
+                operator=cand.operator or service.operator,
+                rsid=cand.rsid or service.rsid,
+                is_cancelled=cand.is_cancelled,
+                delay_reason=cand.delay_reason or service.delay_reason,
+                cancel_reason=cand.cancel_reason or service.cancel_reason,
+                calling_points=cand.calling_points,
+                board_crs=service.board_crs,
+            )
 
         all_candidates: list[TrainService] = []
         for rec in (self.homebound_rec, self.outbound_rec):
@@ -459,29 +492,27 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if require_same_board:
             return service
 
-        # 2. For an in-flight active leg that has already departed its origin board,
-        #    allow matching the same RID on a downstream board while preserving origin std/board.
+        # 2. For an in-flight active train that has departed its origin board (so it is no
+        #    longer listed on WAT), query the downstream target station board (e.g. WYB or ASN)
+        #    directly by RID to get live previousLocations (passed stops) & subsequentLocations.
+        probe_stations: list[str] = []
+        if downstream_crs:
+            probe_stations.append(downstream_crs.upper())
+        # Also try the train's next unpassed calling point if different
+        for cp in service.calling_points:
+            if not cp.has_passed and not cp.is_cancelled and cp.crs not in probe_stations:
+                probe_stations.append(cp.crs)
+                break
+
+        for crs in probe_stations:
+            found = await self.client.async_find_service_on_board(crs, service.service_id)
+            if found is not None:
+                return _preserve_origin(found)
+
+        # 3. Last resort: match the same RID on any cached board
         for cand in all_candidates:
             if cand.service_id == service.service_id:
-                return TrainService(
-                    service_id=cand.service_id,
-                    origin_crs=cand.origin_crs,
-                    origin_name=cand.origin_name,
-                    destination_crs=cand.destination_crs,
-                    destination_name=cand.destination_name,
-                    std=service.std,
-                    etd=service.etd,
-                    sta=cand.sta,
-                    eta=cand.eta,
-                    platform=service.platform,
-                    operator=cand.operator or service.operator,
-                    rsid=cand.rsid or service.rsid,
-                    is_cancelled=cand.is_cancelled,
-                    delay_reason=cand.delay_reason or service.delay_reason,
-                    cancel_reason=cand.cancel_reason or service.cancel_reason,
-                    calling_points=cand.calling_points,
-                    board_crs=service.board_crs,
-                )
+                return _preserve_origin(cand)
 
         return service
 
@@ -604,7 +635,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.async_set_updated_data(self._build_snapshot())
 
     async def async_force_refresh_both(self) -> None:
-        """Force an immediate refresh of both outbound and homebound corridors."""
+        """Force an immediate refresh of both corridors and any active tracked journey."""
         now = dt_util.now()
         outbound_res, homebound_res = await asyncio.gather(
             self._async_fetch_corridor(DIRECTION_OUTBOUND, now),
@@ -615,4 +646,32 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             self.outbound_rec = outbound_res
         if not isinstance(homebound_res, Exception):
             self.homebound_rec = homebound_res
+
+        if self.engine.state.status == STATE_TRACKING and self.engine.state.active_service:
+            opt = self.engine.state.active_option
+            target_board = (
+                opt.interchange_crs
+                if (self.engine.state.active_leg_index == 1 and opt and opt.interchange_crs)
+                else self.engine.state.destination_crs
+            )
+            updated_active = await self._async_refresh_service(
+                self.engine.state.active_service,
+                require_same_board=False,
+                downstream_crs=target_board,
+            )
+            updated_conn = None
+            if self.engine.state.connecting_service:
+                updated_conn = await self._async_refresh_service(
+                    self.engine.state.connecting_service,
+                    require_same_board=True,
+                )
+            if updated_active is not None:
+                events = self.engine.update_active_service(
+                    updated_active,
+                    updated_connecting=updated_conn,
+                    now=now,
+                )
+                if events:
+                    await self.notifier.async_dispatch_all(events)
+
         self.async_set_updated_data(self._build_snapshot())
