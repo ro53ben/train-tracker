@@ -2,11 +2,14 @@
 
 from __future__ import annotations
 
+from datetime import datetime
+
 from custom_components.train_tracker.rail_api import (
     find_staff_service_by_rid,
     parse_departure_board,
     parse_service_details,
     parse_staff_board,
+    target_hhmm_to_ldbsvws_time,
 )
 
 
@@ -215,5 +218,19 @@ def test_find_staff_service_by_rid_tracks_inflight_previous_locations_and_arriva
     # Surbiton is still upcoming (no atd/ata, only etd) -> must NOT be marked passed!
     assert svc.calling_point("SUR").has_passed is False
     assert svc.calling_point("WYB").has_passed is False
+
+
+def test_target_hhmm_to_ldbsvws_time_anchors_and_handles_midnight() -> None:
+    now = datetime(2026, 12, 30, 21, 25)
+    assert target_hhmm_to_ldbsvws_time("21:58", now=now) == "20261230T215500"
+
+    # Past-time lookback (at 22:30 looking up 21:58) stays on same day
+    later = datetime(2026, 12, 30, 22, 30)
+    assert target_hhmm_to_ldbsvws_time("21:58", now=later) == "20261230T215500"
+
+    # Midnight rollover forward (at 23:50 looking up 00:10 -> next day)
+    late = datetime(2026, 12, 30, 23, 50)
+    assert target_hhmm_to_ldbsvws_time("00:10", now=late) == "20261231T000700"
+
 
 

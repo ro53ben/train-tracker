@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import logging
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 from urllib.parse import quote
 from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
@@ -25,6 +25,37 @@ def _now_uk() -> datetime:
         return datetime.now(ZoneInfo("Europe/London"))
     except ZoneInfoNotFoundError:
         return datetime.now()
+
+
+def target_hhmm_to_ldbsvws_time(
+    target_hhmm: str | None,
+    *,
+    now: datetime | None = None,
+    lead_minutes: int = 3,
+) -> str:
+    """Build an LDBSVWS 'YYYYMMDDTHHMMSS' timestamp anchored just before target_hhmm.
+
+    Handles midnight wrap-around relative to `now` (e.g. at 23:55 looking up 00:10,
+    or at 00:10 looking up 23:55).
+    """
+    ref = now or _now_uk()
+    if not target_hhmm or ":" not in target_hhmm:
+        return ref.strftime("%Y%m%dT%H%M%S")
+    try:
+        hour_s, min_s = target_hhmm.strip().split(":", 1)
+        hour, minute = int(hour_s), int(min_s)
+        candidate = ref.replace(hour=hour, minute=minute, second=0, microsecond=0)
+    except (ValueError, TypeError):
+        return ref.strftime("%Y%m%dT%H%M%S")
+
+    delta_hours = (candidate - ref).total_seconds() / 3600.0
+    if delta_hours < -12:
+        candidate += timedelta(days=1)
+    elif delta_hours > 12:
+        candidate -= timedelta(days=1)
+
+    anchored = candidate - timedelta(minutes=lead_minutes)
+    return anchored.strftime("%Y%m%dT%H%M%S")
 
 
 class RailApiError(Exception):
@@ -178,36 +209,53 @@ class RailDataClient:
         crs: str,
         service_id: str,
         *,
+        target_time_hhmm: str | None = None,
+        filter_crs: str | None = None,
         time_window: int = 120,
     ) -> TrainService | None:
         """Look up a specific in-flight service (by RID / serviceID) on a downstream board.
 
-        Works on LDBSVWS Staff Version without needing a separate Service Details subscription,
-        returning full previousLocations + current station + subsequentLocations with live at/et.
+        Anchors the LDBSVWS query time just before the train's scheduled time at `crs`
+        so busy mainline stations (e.g. WYB) never push the train past the 10-row limit,
+        and recent passed trains remain queryable to confirm arrival.
         """
         if not crs or not service_id:
             return None
         station = crs.upper()
         if self.is_staff_version:
-            now_uk = _now_uk().strftime("%Y%m%dT%H%M%S")
+            board_time = target_hhmm_to_ldbsvws_time(target_time_hhmm)
             endpoint = (
                 "GetArrDepBoardWithDetails"
                 if "arr" in self._departures_url.lower()
                 else "GetDepBoardWithDetails"
             )
-            url = f"{self._departures_url}/{endpoint}/{station}/{now_uk}"
+            url = f"{self._departures_url}/{endpoint}/{station}/{board_time}"
             params: dict[str, Any] = {
                 "numRows": 10,
                 "timeWindow": min(time_window, 120),
                 "services": "P",
                 "getNonPassengerServices": "false",
             }
+            if filter_crs and filter_crs.upper() != station:
+                params["filterCRS"] = filter_crs.upper()
+                params["filterType"] = "to"
             try:
                 payload = await self._get_json(url, self._departures_key, params=params)
             except RailApiError as err:
                 _LOGGER.debug(
                     "Staff board lookup at %s failed for %s: %s", station, service_id, err
                 )
+                return None
+            found = find_staff_service_by_rid(payload, board_crs=station, rid=service_id)
+            if found is not None or not filter_crs:
+                return found
+
+            # Retry once without filterCRS in case the train's destination was truncated/altered
+            params.pop("filterCRS", None)
+            params.pop("filterType", None)
+            try:
+                payload = await self._get_json(url, self._departures_key, params=params)
+            except RailApiError:
                 return None
             return find_staff_service_by_rid(payload, board_crs=station, rid=service_id)
 

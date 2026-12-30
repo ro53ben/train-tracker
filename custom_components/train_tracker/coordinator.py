@@ -494,7 +494,8 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         # 2. For an in-flight active train that has departed its origin board (so it is no
         #    longer listed on WAT), query the downstream target station board (e.g. WYB or ASN)
-        #    directly by RID to get live previousLocations (passed stops) & subsequentLocations.
+        #    anchored just before the train's scheduled time at that station so it is always
+        #    within the 10-row LDBSVWS limit (both before and shortly after it calls there).
         probe_stations: list[str] = []
         if downstream_crs:
             probe_stations.append(downstream_crs.upper())
@@ -505,7 +506,14 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 break
 
         for crs in probe_stations:
-            found = await self.client.async_find_service_on_board(crs, service.service_id)
+            cp = service.calling_point(crs)
+            target_hhmm = (cp.st or cp.effective_time_str) if cp else None
+            found = await self.client.async_find_service_on_board(
+                crs,
+                service.service_id,
+                target_time_hhmm=target_hhmm,
+                filter_crs=service.destination_crs or None,
+            )
             if found is not None:
                 return _preserve_origin(found)
 
