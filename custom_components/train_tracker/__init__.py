@@ -35,6 +35,7 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     hass.data.setdefault(DOMAIN, {})
 
     coordinator = TrainTrackerCoordinator(hass, entry)
+    await coordinator.async_restore_state()
     await coordinator.async_config_entry_first_refresh()
     coordinator.async_setup_listeners()
 

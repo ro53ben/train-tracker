@@ -592,8 +592,8 @@ class JourneyEngine:
                 continue
             self.state.sent_milestones.add(key)
 
-            # Skip emitting a separate milestone for the origin right after "started"
-            if crs == service.board_crs and len(self.state.sent_milestones) == 1:
+            # Skip emitting a "has passed <origin>" milestone for the boarding station
+            if crs == service.board_crs:
                 continue
 
             delay_note = (

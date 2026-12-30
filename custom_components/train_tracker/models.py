@@ -3,13 +3,14 @@
 from __future__ import annotations
 
 from dataclasses import dataclass, field
-from datetime import datetime
+from datetime import datetime, timedelta
 from typing import Any
 
 from .const import (
     CONN_DIRECT,
     DIRECTION_HOMEBOUND,
     LOCK_NONE,
+    STATE_ARRIVED,
     STATE_IDLE,
 )
 
@@ -50,8 +51,21 @@ class CallingPoint:
             "at": self.at,
             "effective_time": self.effective_time_str,
             "is_cancelled": self.is_cancelled,
+            "is_previous": self.is_previous,
             "has_passed": self.has_passed,
         }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> CallingPoint:
+        return cls(
+            crs=str(data.get("crs") or ""),
+            location_name=str(data.get("location_name") or ""),
+            st=data.get("st"),
+            et=data.get("et"),
+            at=data.get("at"),
+            is_cancelled=bool(data.get("is_cancelled", False)),
+            is_previous=bool(data.get("is_previous", False)),
+        )
 
 
 @dataclass(slots=True)
@@ -117,6 +131,8 @@ class TrainService:
             "destination_name": self.destination_name,
             "std": self.std,
             "etd": self.etd,
+            "sta": self.sta,
+            "eta": self.eta,
             "effective_departure": self.effective_departure,
             "platform": self.platform,
             "operator": self.operator,
@@ -126,6 +142,32 @@ class TrainService:
             "cancel_reason": self.cancel_reason,
             "calling_points": [cp.to_dict() for cp in self.calling_points],
         }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> TrainService:
+        return cls(
+            service_id=str(data.get("service_id") or ""),
+            origin_crs=str(data.get("origin_crs") or ""),
+            origin_name=str(data.get("origin_name") or ""),
+            destination_crs=str(data.get("destination_crs") or ""),
+            destination_name=str(data.get("destination_name") or ""),
+            std=data.get("std"),
+            etd=data.get("etd"),
+            sta=data.get("sta"),
+            eta=data.get("eta"),
+            platform=str(data["platform"]) if data.get("platform") is not None else None,
+            operator=str(data.get("operator") or ""),
+            rsid=data.get("rsid"),
+            is_cancelled=bool(data.get("is_cancelled", False)),
+            delay_reason=data.get("delay_reason"),
+            cancel_reason=data.get("cancel_reason"),
+            calling_points=[
+                CallingPoint.from_dict(cp)
+                for cp in (data.get("calling_points") or [])
+                if isinstance(cp, dict)
+            ],
+            board_crs=str(data.get("board_crs") or ""),
+        )
 
 
 @dataclass(slots=True)
@@ -168,6 +210,28 @@ class JourneyOption:
             "is_viable": self.is_viable,
             "notes": self.notes,
         }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> JourneyOption:
+        leg2_raw = data.get("leg2")
+        return cls(
+            option_id=str(data.get("option_id") or ""),
+            route_label=str(data.get("route_label") or ""),
+            corridor=str(data.get("corridor") or "primary"),
+            leg1=TrainService.from_dict(data.get("leg1") or {}),
+            leg2=TrainService.from_dict(leg2_raw) if isinstance(leg2_raw, dict) else None,
+            interchange_crs=data.get("interchange_crs"),
+            interchange_arrival=data.get("interchange_arrival"),
+            interchange_departure=data.get("interchange_departure"),
+            destination_crs=str(data.get("destination_crs") or ""),
+            destination_arrival=data.get("destination_arrival"),
+            total_duration_min=data.get("total_duration_min"),
+            connection_margin_sec=data.get("connection_margin_sec"),
+            connection_status=str(data.get("connection_status") or CONN_DIRECT),
+            is_unofficial_connection=bool(data.get("is_unofficial_connection", False)),
+            is_viable=bool(data.get("is_viable", True)),
+            notes=str(data.get("notes") or ""),
+        )
 
 
 @dataclass(slots=True)
@@ -266,3 +330,116 @@ class JourneyState:
             "last_passed_stop_crs": self.last_passed_stop_crs,
             "notification_log": self.notification_log[-20:],
         }
+
+    def to_storage_dict(self, saved_at: datetime) -> dict[str, Any]:
+        """Serialize full journey state (including deduplication markers) for HA Store."""
+        payload = self.to_dict()
+        payload["saved_at"] = saved_at.isoformat()
+        payload["prompted_at"] = self.prompted_at.isoformat() if self.prompted_at else None
+        payload["prompted_options"] = [o.to_dict() for o in self.prompted_options]
+        payload["sent_milestones"] = sorted(self.sent_milestones)
+        payload["last_notified_eta"] = self.last_notified_eta
+        payload["last_notified_delay_reason"] = self.last_notified_delay_reason
+        payload["last_connection_alert"] = self.last_connection_alert
+        payload["last_platform_notified"] = self.last_platform_notified
+        payload["last_connecting_platform_notified"] = self.last_connecting_platform_notified
+        return payload
+
+    @classmethod
+    def from_storage_dict(
+        cls,
+        data: dict[str, Any] | None,
+        *,
+        now: datetime,
+        max_age_hours: float = 6.0,
+    ) -> JourneyState | None:
+        """Restore JourneyState from HA Store if fresh; return None if missing or expired."""
+        if not data or not isinstance(data, dict):
+            return None
+        raw_saved = data.get("saved_at")
+        if not raw_saved or not isinstance(raw_saved, str):
+            return None
+        try:
+            saved_at = datetime.fromisoformat(raw_saved)
+        except ValueError:
+            return None
+
+        # Normalize tz-awareness before comparing
+        if saved_at.tzinfo is None and now.tzinfo is not None:
+            saved_at = saved_at.replace(tzinfo=now.tzinfo)
+        elif saved_at.tzinfo is not None and now.tzinfo is None:
+            saved_at = saved_at.replace(tzinfo=None)
+
+        age = now - saved_at
+        if age > timedelta(hours=max_age_hours):
+            return None
+
+        status = str(data.get("status") or STATE_IDLE)
+        if status == STATE_ARRIVED and age > timedelta(minutes=30):
+            status = STATE_IDLE
+
+        prompted_at: datetime | None = None
+        if isinstance(data.get("prompted_at"), str):
+            try:
+                prompted_at = datetime.fromisoformat(data["prompted_at"])
+            except ValueError:
+                prompted_at = None
+
+        if status == STATE_IDLE:
+            return cls(
+                status=STATE_IDLE,
+                direction=str(data.get("direction") or DIRECTION_HOMEBOUND),
+                destination_crs=str(data.get("destination_crs") or "ASN"),
+                notification_log=list(data.get("notification_log") or [])[-20:],
+            )
+
+        active_opt_raw = data.get("active_option")
+        active_svc_raw = data.get("active_service")
+        conn_svc_raw = data.get("connecting_service")
+
+        return cls(
+            status=status,
+            direction=str(data.get("direction") or DIRECTION_HOMEBOUND),
+            lock_mode=str(data.get("lock_mode") or LOCK_NONE),
+            active_option=(
+                JourneyOption.from_dict(active_opt_raw)
+                if isinstance(active_opt_raw, dict)
+                else None
+            ),
+            active_leg_index=int(data.get("active_leg_index") or 1),
+            active_service=(
+                TrainService.from_dict(active_svc_raw)
+                if isinstance(active_svc_raw, dict)
+                else None
+            ),
+            connecting_service=(
+                TrainService.from_dict(conn_svc_raw)
+                if isinstance(conn_svc_raw, dict)
+                else None
+            ),
+            destination_crs=str(data.get("destination_crs") or "ASN"),
+            eta_destination=data.get("eta_destination"),
+            eta_interchange=data.get("eta_interchange"),
+            delay_minutes=int(data.get("delay_minutes") or 0),
+            delay_reason=data.get("delay_reason"),
+            connection_margin_sec=data.get("connection_margin_sec"),
+            connection_status=str(data.get("connection_status") or CONN_DIRECT),
+            next_stop_name=data.get("next_stop_name"),
+            next_stop_crs=data.get("next_stop_crs"),
+            next_stop_eta=data.get("next_stop_eta"),
+            last_passed_stop_name=data.get("last_passed_stop_name"),
+            last_passed_stop_crs=data.get("last_passed_stop_crs"),
+            prompted_at=prompted_at,
+            prompted_options=[
+                JourneyOption.from_dict(o)
+                for o in (data.get("prompted_options") or [])
+                if isinstance(o, dict)
+            ],
+            sent_milestones=set(data.get("sent_milestones") or []),
+            last_notified_eta=data.get("last_notified_eta"),
+            last_notified_delay_reason=data.get("last_notified_delay_reason"),
+            last_connection_alert=data.get("last_connection_alert"),
+            last_platform_notified=data.get("last_platform_notified"),
+            last_connecting_platform_notified=data.get("last_connecting_platform_notified"),
+            notification_log=list(data.get("notification_log") or [])[-20:],
+        )

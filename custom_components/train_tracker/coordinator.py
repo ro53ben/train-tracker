@@ -11,6 +11,7 @@ from homeassistant.config_entries import ConfigEntry
 from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
@@ -63,12 +64,13 @@ from .const import (
     POLL_COMMUTE_WINDOW_SEC,
     POLL_IDLE_SEC,
     STATE_AWAITING_CONFIRMATION,
+    STATE_IDLE,
     STATE_TRACKING,
     parse_action_id,
     station_name,
 )
 from .journey import JourneyEngine, NotificationEvent
-from .models import GpsFix, JourneyOption, RouteRecommendation, TrainService
+from .models import GpsFix, JourneyOption, JourneyState, RouteRecommendation, TrainService
 from .notifications import NotificationDispatcher
 from .rail_api import RailApiError, RailDataClient
 from .routing import build_route_recommendation
@@ -176,6 +178,9 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.homebound_rec: RouteRecommendation | None = None
         self.outbound_rec: RouteRecommendation | None = None
         self._last_board_fetch: datetime | None = None
+        self._store: Store[dict[str, Any]] = Store(
+            hass, 1, f"{DOMAIN}.{entry.entry_id}.journey"
+        )
         self._unsub_listeners: list[CALLBACK_TYPE] = []
 
         super().__init__(
@@ -184,6 +189,33 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             name=DOMAIN,
             update_interval=timedelta(seconds=POLL_COMMUTE_WINDOW_SEC),
         )
+
+    async def async_restore_state(self) -> None:
+        """Restore active journey state across Home Assistant restarts or entry reloads."""
+        try:
+            stored = await self._store.async_load()
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Failed to load persisted Train Tracker state: %s", err)
+            return
+        now = dt_util.now()
+        restored = JourneyState.from_storage_dict(stored, now=now)
+        if restored is not None:
+            restored.destination_crs = restored.destination_crs or self.home_station
+            self.engine.state = restored
+            self._adjust_poll_interval(now)
+            if restored.status != STATE_IDLE:
+                _LOGGER.info(
+                    "Restored active Train Tracker journey (%s) for %s",
+                    restored.status,
+                    self.commuter_name,
+                )
+
+    async def _async_persist_state(self) -> None:
+        """Save active journey state to Home Assistant storage."""
+        try:
+            await self._store.async_save(self.engine.state.to_storage_dict(dt_util.now()))
+        except Exception as err:  # noqa: BLE001
+            _LOGGER.warning("Failed to persist Train Tracker state: %s", err)
 
     def async_setup_listeners(self) -> None:
         """Subscribe to commuter GPS state changes and Companion App notification actions."""
@@ -273,6 +305,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if events:
             await self.notifier.async_dispatch_all(events)
             self._adjust_poll_interval(now)
+            await self._async_persist_state()
             self.async_set_updated_data(self._build_snapshot())
 
     @callback
@@ -390,6 +423,9 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             if events:
                 await self.notifier.async_dispatch_all(events)
+
+            if self.engine.state.status != STATE_IDLE or events:
+                await self._async_persist_state()
 
         except RailApiError as err:
             raise UpdateFailed(f"Error communicating with Rail Data API: {err}") from err
@@ -607,6 +643,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         await self.notifier.async_dispatch_all(events)
         self._adjust_poll_interval(dt_util.now())
+        await self._async_persist_state()
         self.async_set_updated_data(self._build_snapshot())
         return True
 
@@ -623,22 +660,26 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         await self.notifier.async_dispatch_all(events)
         self._adjust_poll_interval(dt_util.now())
+        await self._async_persist_state()
         self.async_set_updated_data(self._build_snapshot())
         return True
 
     async def async_dismiss_prompt(self) -> None:
         self.engine.dismiss_prompt(now=dt_util.now())
         self._adjust_poll_interval(dt_util.now())
+        await self._async_persist_state()
         self.async_set_updated_data(self._build_snapshot())
 
     async def async_cancel_journey(self) -> None:
         self.engine.reset()
         self._adjust_poll_interval(dt_util.now())
+        await self._async_persist_state()
         self.async_set_updated_data(self._build_snapshot())
 
     async def async_stop_at_interchange(self) -> None:
         events = self.engine.stop_at_interchange(now=dt_util.now())
         await self.notifier.async_dispatch_all(events)
+        await self._async_persist_state()
         self.async_set_updated_data(self._build_snapshot())
 
     async def async_send_manual_partner_update(self) -> None:
@@ -667,6 +708,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             )
         )
         self.engine._log_event(dt_util.now(), "partner", msg)
+        await self._async_persist_state()
         self.async_set_updated_data(self._build_snapshot())
 
     async def async_force_refresh_both(self) -> None:
@@ -708,5 +750,6 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 )
                 if events:
                     await self.notifier.async_dispatch_all(events)
+            await self._async_persist_state()
 
         self.async_set_updated_data(self._build_snapshot())

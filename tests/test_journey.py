@@ -22,7 +22,13 @@ from custom_components.train_tracker.const import (
     parse_action_id,
 )
 from custom_components.train_tracker.journey import JourneyEngine
-from custom_components.train_tracker.models import CallingPoint, GpsFix, JourneyOption, TrainService
+from custom_components.train_tracker.models import (
+    CallingPoint,
+    GpsFix,
+    JourneyOption,
+    JourneyState,
+    TrainService,
+)
 
 
 def _make_homebound_option() -> JourneyOption:
@@ -330,5 +336,58 @@ def test_platform_allocated_while_awaiting_confirmation_notifies_immediately() -
     assert alloc_events[0].kind == "platform_allocated"
     assert "Platform 12" in alloc_events[0].title
     assert len(alloc_events[0].options) == 1
+
+
+def test_journey_state_persists_across_ha_restart_without_duplicate_alerts() -> None:
+    engine = JourneyEngine()
+    opt = _make_homebound_option()
+    engine.lock_option(opt, direction=DIRECTION_HOMEBOUND, now=datetime(2026, 5, 4, 17, 20))
+    engine.state.sent_milestones.add("passed:SUR")
+
+    stored = engine.state.to_storage_dict(datetime(2026, 5, 4, 17, 38))
+
+    # Simulate HA restart 2 minutes later
+    restored = JourneyState.from_storage_dict(stored, now=datetime(2026, 5, 4, 17, 40))
+    assert restored is not None
+    assert restored.status == STATE_TRACKING
+    assert restored.active_service is not None
+    assert restored.active_service.service_id == "wat_wyb_1720"
+    assert restored.connecting_service is not None
+    assert restored.connecting_service.service_id == "wyb_asn_1751"
+    assert "passed:SUR" in restored.sent_milestones
+    assert restored.last_platform_notified == "12"
+
+    # Re-attach to a fresh engine after restart: Surbiton milestone must NOT re-fire!
+    new_engine = JourneyEngine()
+    new_engine.state = restored
+    in_flight = TrainService(
+        service_id="wat_wyb_1720",
+        origin_crs="WAT",
+        origin_name="London Waterloo",
+        destination_crs="BSK",
+        destination_name="Basingstoke",
+        std="17:20",
+        etd="On time",
+        platform="12",
+        board_crs="WAT",
+        calling_points=[
+            CallingPoint("WAT", "London Waterloo", st="17:20", at="17:20", is_previous=True),
+            CallingPoint("SUR", "Surbiton", st="17:37", at="17:37", is_previous=True),
+            CallingPoint("WYB", "Weybridge", st="17:48", et="17:48"),
+        ],
+    )
+    assert (
+        new_engine.update_active_service(
+            in_flight,
+            updated_connecting=opt.leg2,
+            now=datetime(2026, 5, 4, 17, 41),
+        )
+        == []
+    )
+
+    # Stale snapshot (> 6 hours old) is discarded cleanly
+    expired = JourneyState.from_storage_dict(stored, now=datetime(2026, 5, 5, 8, 0))
+    assert expired is None
+
 
 
