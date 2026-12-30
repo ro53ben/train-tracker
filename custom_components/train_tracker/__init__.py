@@ -43,9 +43,15 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     await hass.config_entries.async_forward_entry_setups(entry, platforms)
 
     if not hass.data.get(_FRONTEND_REGISTERED_KEY):
-        await _async_register_frontend(hass)
-        async_register_websocket_api(hass)
+        # Set flag synchronously before awaiting so concurrent multi-user config entries
+        # never race to register the same sidebar panel twice on startup.
         hass.data[_FRONTEND_REGISTERED_KEY] = True
+        try:
+            await _async_register_frontend(hass)
+            async_register_websocket_api(hass)
+        except Exception:
+            hass.data.pop(_FRONTEND_REGISTERED_KEY, None)
+            raise
 
     entry.async_on_unload(entry.add_update_listener(_async_reload_entry))
     return True
