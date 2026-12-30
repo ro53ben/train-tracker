@@ -338,11 +338,15 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             # Update active locked train if tracking
             if self.engine.state.status == STATE_TRACKING and self.engine.state.active_service:
-                updated_active = await self._async_refresh_service(self.engine.state.active_service)
+                updated_active = await self._async_refresh_service(
+                    self.engine.state.active_service,
+                    require_same_board=False,
+                )
                 updated_conn = None
                 if self.engine.state.connecting_service:
                     updated_conn = await self._async_refresh_service(
-                        self.engine.state.connecting_service
+                        self.engine.state.connecting_service,
+                        require_same_board=True,
                     )
                 if updated_active is not None:
                     events.extend(
@@ -421,14 +425,18 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             now=now,
         )
 
-    async def _async_refresh_service(self, service: TrainService) -> TrainService | None:
+    async def _async_refresh_service(
+        self,
+        service: TrainService,
+        *,
+        require_same_board: bool = True,
+    ) -> TrainService | None:
         """Refresh a single tracked service via Service Details or board fallback."""
         if self.client.has_service_details_key:
             detailed = await self.client.async_get_service_details(service.service_id)
             if detailed is not None:
                 return detailed
 
-        # Fallback: search the cached fresh recommendations or re-query board_crs
         all_candidates: list[TrainService] = []
         for rec in (self.homebound_rec, self.outbound_rec):
             if not rec:
@@ -438,11 +446,42 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 if opt.leg2:
                     all_candidates.append(opt.leg2)
 
+        # 1. Always prefer an exact match from the SAME station board (critical for loop
+        #    trains like WYB -> ASN -> WAT that share the same RID across multiple boards).
         for cand in all_candidates:
+            if cand.board_crs != service.board_crs:
+                continue
             if cand.service_id == service.service_id:
                 return cand
             if service.rsid and cand.rsid == service.rsid and cand.std == service.std:
                 return cand
+
+        if require_same_board:
+            return service
+
+        # 2. For an in-flight active leg that has already departed its origin board,
+        #    allow matching the same RID on a downstream board while preserving origin std/board.
+        for cand in all_candidates:
+            if cand.service_id == service.service_id:
+                return TrainService(
+                    service_id=cand.service_id,
+                    origin_crs=cand.origin_crs,
+                    origin_name=cand.origin_name,
+                    destination_crs=cand.destination_crs,
+                    destination_name=cand.destination_name,
+                    std=service.std,
+                    etd=service.etd,
+                    sta=cand.sta,
+                    eta=cand.eta,
+                    platform=service.platform,
+                    operator=cand.operator or service.operator,
+                    rsid=cand.rsid or service.rsid,
+                    is_cancelled=cand.is_cancelled,
+                    delay_reason=cand.delay_reason or service.delay_reason,
+                    cancel_reason=cand.cancel_reason or service.cancel_reason,
+                    calling_points=cand.calling_points,
+                    board_crs=service.board_crs,
+                )
 
         return service
 
