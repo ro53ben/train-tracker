@@ -1,0 +1,52 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Set up Train Tracker",
+        "description": "Connect to the UK Rail Data Marketplace (Live Departure Board REST API) and configure your commute stations and notifications.",
+        "data": {
+          "departures_api_key": "Live Departure Board API Key (Consumer Key)",
+          "service_details_api_key": "Service Details API Key (optional, recommended for in-flight tracking)",
+          "commuter_name": "Commuter Name",
+          "tracker_entity": "Commuter Device Tracker / Person Entity",
+          "commuter_notify_service": "Commuter Notify Service (e.g. notify.mobile_app_ben)",
+          "partner_notify_service": "Partner Notify Service (e.g. notify.mobile_app_jo_phone)",
+          "home_station": "Home Station CRS (e.g. ASN)",
+          "work_station": "Work Station CRS (e.g. WAT)",
+          "primary_via": "Primary Interchange CRS (e.g. WYB)",
+          "fallback_via": "Fallback Interchange CRS (e.g. VIR)"
+        }
+      }
+    },
+    "error": {
+      "invalid_auth": "Invalid API key or missing Live Departure Board subscription on Rail Data Marketplace.",
+      "cannot_connect": "Could not reach api1.raildata.org.uk. Check network access and try again.",
+      "unknown": "Unexpected error occurred."
+    },
+    "abort": {
+      "already_configured": "This commute route is already configured."
+    }
+  },
+  "options": {
+    "step": {
+      "init": {
+        "title": "Train Tracker Options",
+        "data": {
+          "service_details_api_key": "Service Details API Key (optional)",
+          "tracker_entity": "Commuter Device Tracker / Person Entity",
+          "commuter_notify_service": "Commuter Notify Service",
+          "partner_notify_service": "Partner Notify Service",
+          "approach_radius_m": "Waterloo Approach Radius (metres)",
+          "response_timeout_min": "Prompt Timeout Before GPS Auto-Guess (minutes)",
+          "min_change_sec": "Minimum Platform Change Time (seconds)",
+          "door_close_sec": "Door-Close Cutoff Before Departure (seconds)",
+          "delay_alert_min": "Delay Threshold to Alert Partner (minutes)",
+          "morning_start_hour": "Morning Window Start Hour",
+          "morning_end_hour": "Morning Window End Hour",
+          "evening_start_hour": "Evening Window Start Hour",
+          "evening_end_hour": "Evening Window End Hour"
+        }
+      }
+    }
+  }
+}

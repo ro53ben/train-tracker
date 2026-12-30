@@ -1,0 +1,163 @@
+"""Tests for Rail Data Marketplace JSON parsing."""
+
+from __future__ import annotations
+
+from custom_components.train_tracker.rail_api import (
+    parse_departure_board,
+    parse_service_details,
+    parse_staff_board,
+)
+
+
+def test_parse_departure_board_extracts_calling_points_and_metadata() -> None:
+    payload = {
+        "locationName": "London Waterloo",
+        "crs": "WAT",
+        "trainServices": [
+            {
+                "serviceID": "1234567WAT____",
+                "rsid": "SW123400",
+                "std": "17:20",
+                "etd": "17:22",
+                "platform": "12",
+                "operator": "South Western Railway",
+                "delayReason": "This train has been delayed by a signalling problem",
+                "origin": [{"locationName": "London Waterloo", "crs": "WAT"}],
+                "destination": [{"locationName": "Basingstoke", "crs": "BSK"}],
+                "subsequentCallingPoints": [
+                    {
+                        "callingPoint": [
+                            {
+                                "locationName": "Surbiton",
+                                "crs": "SUR",
+                                "st": "17:37",
+                                "et": "17:39",
+                            },
+                            {
+                                "locationName": "Weybridge",
+                                "crs": "WYB",
+                                "st": "17:48",
+                                "et": "17:50",
+                            },
+                        ]
+                    }
+                ],
+            }
+        ],
+    }
+
+    services = parse_departure_board(payload, board_crs="WAT")
+    assert len(services) == 1
+    svc = services[0]
+    assert svc.service_id == "1234567WAT____"
+    assert svc.platform == "12"
+    assert svc.std == "17:20"
+    assert svc.etd == "17:22"
+    assert svc.effective_departure == "17:22"
+    assert svc.status_text == "Exp 17:22"
+    assert svc.calls_at("SUR")
+    assert svc.calls_at("WYB")
+    assert svc.calling_point("WYB").effective_time_str == "17:50"
+    assert "signalling" in (svc.delay_reason or "")
+
+
+def test_parse_service_details_marks_previous_and_actual_times() -> None:
+    payload = {
+        "locationName": "Surbiton",
+        "crs": "SUR",
+        "std": "17:37",
+        "atd": "17:39",
+        "platform": "3",
+        "operator": "South Western Railway",
+        "previousCallingPoints": [
+            {
+                "callingPoint": [
+                    {
+                        "locationName": "London Waterloo",
+                        "crs": "WAT",
+                        "st": "17:20",
+                        "at": "17:22",
+                    }
+                ]
+            }
+        ],
+        "subsequentCallingPoints": [
+            {
+                "callingPoint": [
+                    {
+                        "locationName": "Weybridge",
+                        "crs": "WYB",
+                        "st": "17:48",
+                        "et": "17:50",
+                    }
+                ]
+            }
+        ],
+    }
+
+    svc = parse_service_details(payload, service_id="1234567WAT____")
+    assert svc is not None
+    assert svc.calling_point("WAT").has_passed is True
+    assert svc.calling_point("SUR").has_passed is True
+    assert svc.calling_point("WYB").has_passed is False
+    assert svc.calling_point("WYB").effective_time_str == "17:50"
+
+
+def test_parse_staff_board_handles_iso_times_rid_and_skips_arrivals_and_passes() -> None:
+    payload = {
+        "locationName": "London Waterloo",
+        "crs": "WAT",
+        "trainServices": [
+            # Terminating arrival (no std) -> should be skipped
+            {
+                "rid": "202612300000001",
+                "sta": "2026-12-30T17:18:00",
+                "ata": "2026-12-30T17:19:00",
+                "origin": [{"locationName": "Weybridge", "crs": "WYB"}],
+                "destination": [{"locationName": "London Waterloo", "crs": "WAT"}],
+            },
+            # Departing service with passing point and real stop
+            {
+                "rid": "202612307135845",
+                "trainid": "2S54",
+                "std": "2026-12-30T17:20:00",
+                "etd": "2026-12-30T17:23:00",
+                "platform": "12",
+                "operator": "South Western Railway",
+                "origin": [{"locationName": "London Waterloo", "crs": "WAT"}],
+                "destination": [{"locationName": "Weybridge", "crs": "WYB"}],
+                "subsequentLocations": [
+                    {
+                        "locationName": "Clapham Junction",
+                        "crs": "CLJ",
+                        "isPass": True,
+                        "std": "2026-12-30T17:27:00",
+                    },
+                    {
+                        "locationName": "Surbiton",
+                        "crs": "SUR",
+                        "sta": "2026-12-30T17:37:00",
+                        "eta": "2026-12-30T17:40:00",
+                    },
+                    {
+                        "locationName": "Weybridge",
+                        "crs": "WYB",
+                        "sta": "2026-12-30T17:48:00",
+                        "eta": "2026-12-30T17:51:00",
+                    },
+                ],
+            },
+        ],
+    }
+
+    services = parse_staff_board(payload, board_crs="WAT")
+    assert len(services) == 1
+    svc = services[0]
+    assert svc.service_id == "202612307135845"
+    assert svc.std == "17:20"
+    assert svc.etd == "17:23"
+    assert svc.platform == "12"
+    assert svc.calls_at("CLJ") is False  # passing point excluded
+    assert svc.calls_at("SUR") is True
+    assert svc.calling_point("WYB").effective_time_str == "17:51"
+

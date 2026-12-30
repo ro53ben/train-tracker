@@ -1,0 +1,524 @@
+"""Adaptive DataUpdateCoordinator for Train Tracker."""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+from datetime import datetime, timedelta
+from typing import Any
+
+from homeassistant.config_entries import ConfigEntry
+from homeassistant.core import CALLBACK_TYPE, Event, HomeAssistant, callback
+from homeassistant.helpers.aiohttp_client import async_get_clientsession
+from homeassistant.helpers.event import async_track_state_change_event
+from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
+from homeassistant.util import dt as dt_util
+
+from .const import (
+    ACTION_END_JOURNEY,
+    ACTION_NOT_TRAVELLING,
+    ACTION_SELECT_PREFIX,
+    ACTION_STOP_AT_INTERCHANGE,
+    CONF_APPROACH_RADIUS_M,
+    CONF_COMMUTER_NAME,
+    CONF_COMMUTER_NOTIFY_SERVICE,
+    CONF_DELAY_ALERT_MIN,
+    CONF_DEPARTURES_API_KEY,
+    CONF_DEPARTURES_URL,
+    CONF_DOOR_CLOSE_SEC,
+    CONF_EVENING_END_HOUR,
+    CONF_EVENING_START_HOUR,
+    CONF_FALLBACK_VIA,
+    CONF_HOME_STATION,
+    CONF_MIN_CHANGE_SEC,
+    CONF_MORNING_END_HOUR,
+    CONF_MORNING_START_HOUR,
+    CONF_PARTNER_NOTIFY_SERVICE,
+    CONF_PRIMARY_VIA,
+    CONF_RESPONSE_TIMEOUT_MIN,
+    CONF_SERVICE_DETAILS_API_KEY,
+    CONF_SERVICE_DETAILS_URL,
+    CONF_TRACKER_ENTITY,
+    CONF_WORK_STATION,
+    DEFAULT_APPROACH_RADIUS_M,
+    DEFAULT_COMMUTER_NAME,
+    DEFAULT_DELAY_ALERT_MIN,
+    DEFAULT_DEPARTURES_URL,
+    DEFAULT_DOOR_CLOSE_SEC,
+    DEFAULT_EVENING_END_HOUR,
+    DEFAULT_EVENING_START_HOUR,
+    DEFAULT_FALLBACK_VIA,
+    DEFAULT_HOME_STATION,
+    DEFAULT_MIN_CHANGE_SEC,
+    DEFAULT_MORNING_END_HOUR,
+    DEFAULT_MORNING_START_HOUR,
+    DEFAULT_PRIMARY_VIA,
+    DEFAULT_RESPONSE_TIMEOUT_MIN,
+    DEFAULT_SERVICE_DETAILS_URL,
+    DEFAULT_WORK_STATION,
+    DIRECTION_HOMEBOUND,
+    DIRECTION_OUTBOUND,
+    DOMAIN,
+    LOCK_CONFIRMED,
+    POLL_ACTIVE_SEC,
+    POLL_COMMUTE_WINDOW_SEC,
+    POLL_IDLE_SEC,
+    STATE_AWAITING_CONFIRMATION,
+    STATE_TRACKING,
+    station_name,
+)
+from .journey import JourneyEngine, NotificationEvent
+from .models import GpsFix, JourneyOption, RouteRecommendation, TrainService
+from .notifications import NotificationDispatcher
+from .rail_api import RailApiError, RailDataClient
+from .routing import build_route_recommendation
+
+_LOGGER = logging.getLogger(__name__)
+
+
+class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
+    """Coordinates live rail data, GPS approach detection, journey tracking, and alerts."""
+
+    def __init__(self, hass: HomeAssistant, entry: ConfigEntry) -> None:
+        self.entry = entry
+        cfg = {**entry.data, **entry.options}
+
+        self.home_station: str = cfg.get(CONF_HOME_STATION, DEFAULT_HOME_STATION).upper()
+        self.work_station: str = cfg.get(CONF_WORK_STATION, DEFAULT_WORK_STATION).upper()
+        self.primary_via: str = cfg.get(CONF_PRIMARY_VIA, DEFAULT_PRIMARY_VIA).upper()
+        self.fallback_via: str = cfg.get(CONF_FALLBACK_VIA, DEFAULT_FALLBACK_VIA).upper()
+        self.tracker_entity: str = cfg.get(CONF_TRACKER_ENTITY, "")
+        self.min_change_sec: int = int(cfg.get(CONF_MIN_CHANGE_SEC, DEFAULT_MIN_CHANGE_SEC))
+        self.door_close_sec: int = int(cfg.get(CONF_DOOR_CLOSE_SEC, DEFAULT_DOOR_CLOSE_SEC))
+        self.morning_start_hour: int = int(
+            cfg.get(CONF_MORNING_START_HOUR, DEFAULT_MORNING_START_HOUR)
+        )
+        self.morning_end_hour: int = int(cfg.get(CONF_MORNING_END_HOUR, DEFAULT_MORNING_END_HOUR))
+        self.evening_start_hour: int = int(
+            cfg.get(CONF_EVENING_START_HOUR, DEFAULT_EVENING_START_HOUR)
+        )
+        self.evening_end_hour: int = int(cfg.get(CONF_EVENING_END_HOUR, DEFAULT_EVENING_END_HOUR))
+
+        session = async_get_clientsession(hass)
+        self.client = RailDataClient(
+            session=session,
+            departures_api_key=cfg[CONF_DEPARTURES_API_KEY],
+            service_details_api_key=cfg.get(CONF_SERVICE_DETAILS_API_KEY, ""),
+            departures_url=cfg.get(CONF_DEPARTURES_URL, DEFAULT_DEPARTURES_URL),
+            service_details_url=cfg.get(CONF_SERVICE_DETAILS_URL, DEFAULT_SERVICE_DETAILS_URL),
+        )
+
+        self.engine = JourneyEngine(
+            commuter_name=cfg.get(CONF_COMMUTER_NAME, DEFAULT_COMMUTER_NAME),
+            home_station=self.home_station,
+            work_station=self.work_station,
+            primary_via=self.primary_via,
+            fallback_via=self.fallback_via,
+            approach_radius_m=int(cfg.get(CONF_APPROACH_RADIUS_M, DEFAULT_APPROACH_RADIUS_M)),
+            response_timeout_min=int(
+                cfg.get(CONF_RESPONSE_TIMEOUT_MIN, DEFAULT_RESPONSE_TIMEOUT_MIN)
+            ),
+            min_change_sec=self.min_change_sec,
+            door_close_sec=self.door_close_sec,
+            delay_alert_min=int(cfg.get(CONF_DELAY_ALERT_MIN, DEFAULT_DELAY_ALERT_MIN)),
+        )
+
+        self.notifier = NotificationDispatcher(
+            hass=hass,
+            commuter_service=cfg.get(CONF_COMMUTER_NOTIFY_SERVICE, ""),
+            partner_service=cfg.get(CONF_PARTNER_NOTIFY_SERVICE, ""),
+        )
+
+        self.homebound_rec: RouteRecommendation | None = None
+        self.outbound_rec: RouteRecommendation | None = None
+        self._unsub_listeners: list[CALLBACK_TYPE] = []
+
+        super().__init__(
+            hass,
+            _LOGGER,
+            name=DOMAIN,
+            update_interval=timedelta(seconds=POLL_COMMUTE_WINDOW_SEC),
+        )
+
+    def async_setup_listeners(self) -> None:
+        """Subscribe to commuter GPS state changes and Companion App notification actions."""
+        if self.tracker_entity:
+            self._unsub_listeners.append(
+                async_track_state_change_event(
+                    self.hass,
+                    [self.tracker_entity],
+                    self._handle_tracker_update,
+                )
+            )
+            # Seed initial GPS fix if entity already has coordinates
+            initial_state = self.hass.states.get(self.tracker_entity)
+            if initial_state:
+                self._ingest_ha_state(initial_state)
+
+        self._unsub_listeners.append(
+            self.hass.bus.async_listen(
+                "mobile_app_notification_action",
+                self._handle_notification_action,
+            )
+        )
+
+    def async_unload_listeners(self) -> None:
+        """Clean up event listeners on entry unload."""
+        for unsub in self._unsub_listeners:
+            unsub()
+        self._unsub_listeners.clear()
+
+    def _in_morning_window(self, now: datetime) -> bool:
+        return self.morning_start_hour <= now.hour < self.morning_end_hour
+
+    def _in_evening_window(self, now: datetime) -> bool:
+        return self.evening_start_hour <= now.hour < self.evening_end_hour
+
+    def _ingest_ha_state(self, state: Any) -> bool:
+        """Extract lat/lon from a device_tracker or person state and record it."""
+        lat = state.attributes.get("latitude")
+        lon = state.attributes.get("longitude")
+        if lat is None or lon is None:
+            return False
+        try:
+            fix = GpsFix(
+                latitude=float(lat),
+                longitude=float(lon),
+                timestamp=dt_util.now(),
+                accuracy_m=(
+                    float(state.attributes["gps_accuracy"])
+                    if state.attributes.get("gps_accuracy") is not None
+                    else None
+                ),
+            )
+        except (ValueError, TypeError):
+            return False
+        self.engine.record_gps_fix(fix)
+        return True
+
+    @callback
+    def _handle_tracker_update(self, event: Event) -> None:
+        new_state = event.data.get("new_state")
+        if new_state is None:
+            return
+        if self._ingest_ha_state(new_state):
+            now = dt_util.now()
+            if self._in_evening_window(now) or self.engine.state.status in (
+                STATE_AWAITING_CONFIRMATION,
+                STATE_TRACKING,
+            ):
+                self.hass.async_create_task(self._async_evaluate_gps_trigger())
+
+    async def _async_evaluate_gps_trigger(self) -> None:
+        """Run approach/timeout evaluation promptly on a fresh GPS update."""
+        now = dt_util.now()
+        if self.homebound_rec is None and self._in_evening_window(now):
+            try:
+                self.homebound_rec = await self._async_fetch_corridor(DIRECTION_HOMEBOUND, now)
+            except RailApiError as err:
+                _LOGGER.debug("Background homebound refresh failed: %s", err)
+                return
+
+        options = self.homebound_rec.options if self.homebound_rec else []
+        events = self.engine.evaluate_approach_and_timeout(
+            now=now,
+            in_evening_window=self._in_evening_window(now),
+            homebound_options=options,
+        )
+        if events:
+            await self.notifier.async_dispatch_all(events)
+            self._adjust_poll_interval(now)
+            self.async_set_updated_data(self._build_snapshot())
+
+    @callback
+    def _handle_notification_action(self, event: Event) -> None:
+        action = str(event.data.get("action") or "")
+        if not action.startswith("TRAIN_TRACKER_"):
+            return
+        self.hass.async_create_task(self._async_process_notification_action(action))
+
+    async def _async_process_notification_action(self, action: str) -> None:
+        if action == ACTION_NOT_TRAVELLING:
+            await self.async_dismiss_prompt()
+        elif action == ACTION_END_JOURNEY:
+            await self.async_cancel_journey()
+        elif action == ACTION_STOP_AT_INTERCHANGE:
+            await self.async_stop_at_interchange()
+        elif action.startswith(ACTION_SELECT_PREFIX):
+            idx_str = action.removeprefix(ACTION_SELECT_PREFIX)
+            try:
+                idx = int(idx_str)
+            except ValueError:
+                return
+            await self.async_select_prompted_index(idx)
+
+    async def _async_update_data(self) -> dict[str, Any]:
+        """Fetch live boards and update active journey state."""
+        now = dt_util.now()
+        events: list[NotificationEvent] = []
+
+        try:
+            # Fetch outbound (morning) and homebound (evening) boards as relevant,
+            # or both on first refresh so the sidebar panel is always populated.
+            fetch_outbound = (
+                self.outbound_rec is None
+                or self._in_morning_window(now)
+                or (
+                    self.engine.state.status == STATE_TRACKING
+                    and self.engine.state.direction == DIRECTION_OUTBOUND
+                )
+            )
+            fetch_homebound = (
+                self.homebound_rec is None
+                or self._in_evening_window(now)
+                or self.engine.state.status in (STATE_AWAITING_CONFIRMATION, STATE_TRACKING)
+            )
+
+            tasks: dict[str, Any] = {}
+            if fetch_outbound:
+                tasks[DIRECTION_OUTBOUND] = self._async_fetch_corridor(DIRECTION_OUTBOUND, now)
+            if fetch_homebound:
+                tasks[DIRECTION_HOMEBOUND] = self._async_fetch_corridor(DIRECTION_HOMEBOUND, now)
+
+            if tasks:
+                results = await asyncio.gather(*tasks.values(), return_exceptions=True)
+                for key, res in zip(tasks.keys(), results, strict=True):
+                    if isinstance(res, Exception):
+                        _LOGGER.warning("Failed fetching %s rail data: %s", key, res)
+                        if self.outbound_rec is None and self.homebound_rec is None:
+                            raise UpdateFailed(f"Rail Data API error: {res}") from res
+                    elif key == DIRECTION_OUTBOUND:
+                        self.outbound_rec = res
+                    else:
+                        self.homebound_rec = res
+
+            # Update active locked train if tracking
+            if self.engine.state.status == STATE_TRACKING and self.engine.state.active_service:
+                updated_active = await self._async_refresh_service(self.engine.state.active_service)
+                updated_conn = None
+                if self.engine.state.connecting_service:
+                    updated_conn = await self._async_refresh_service(
+                        self.engine.state.connecting_service
+                    )
+                if updated_active is not None:
+                    events.extend(
+                        self.engine.update_active_service(
+                            updated_active,
+                            updated_connecting=updated_conn,
+                            now=now,
+                        )
+                    )
+
+            # Evaluate approach / timeout
+            home_opts = self.homebound_rec.options if self.homebound_rec else []
+            events.extend(
+                self.engine.evaluate_approach_and_timeout(
+                    now=now,
+                    in_evening_window=self._in_evening_window(now),
+                    homebound_options=home_opts,
+                )
+            )
+
+            if events:
+                await self.notifier.async_dispatch_all(events)
+
+        except RailApiError as err:
+            raise UpdateFailed(f"Error communicating with Rail Data API: {err}") from err
+
+        self._adjust_poll_interval(now)
+        return self._build_snapshot()
+
+    async def _async_fetch_corridor(
+        self,
+        direction: str,
+        now: datetime,
+    ) -> RouteRecommendation:
+        """Query Darwin departure boards for both primary (WYB) and fallback (VIR) corridors."""
+        if direction == DIRECTION_HOMEBOUND:
+            origin, dest = self.work_station, self.home_station
+        else:
+            origin, dest = self.home_station, self.work_station
+
+        (
+            origin_to_primary,
+            primary_to_dest,
+            origin_to_fallback,
+            fallback_to_dest,
+            direct_services,
+        ) = await asyncio.gather(
+            self.client.async_get_departures(origin, filter_crs=self.primary_via, num_rows=12),
+            self.client.async_get_departures(self.primary_via, filter_crs=dest, num_rows=12),
+            self.client.async_get_departures(origin, filter_crs=self.fallback_via, num_rows=10),
+            self.client.async_get_departures(self.fallback_via, filter_crs=dest, num_rows=10),
+            self.client.async_get_departures(origin, filter_crs=dest, num_rows=10),
+        )
+
+        return build_route_recommendation(
+            direction=direction,
+            origin_crs=origin,
+            destination_crs=dest,
+            primary_via=self.primary_via,
+            fallback_via=self.fallback_via,
+            origin_to_primary=origin_to_primary,
+            primary_to_dest=primary_to_dest,
+            origin_to_fallback=origin_to_fallback,
+            fallback_to_dest=fallback_to_dest,
+            direct_services=direct_services,
+            min_change_sec=self.min_change_sec,
+            door_close_sec=self.door_close_sec,
+            now=now,
+        )
+
+    async def _async_refresh_service(self, service: TrainService) -> TrainService | None:
+        """Refresh a single tracked service via Service Details or board fallback."""
+        if self.client.has_service_details_key:
+            detailed = await self.client.async_get_service_details(service.service_id)
+            if detailed is not None:
+                return detailed
+
+        # Fallback: search the cached fresh recommendations or re-query board_crs
+        all_candidates: list[TrainService] = []
+        for rec in (self.homebound_rec, self.outbound_rec):
+            if not rec:
+                continue
+            for opt in rec.options:
+                all_candidates.append(opt.leg1)
+                if opt.leg2:
+                    all_candidates.append(opt.leg2)
+
+        for cand in all_candidates:
+            if cand.service_id == service.service_id:
+                return cand
+            if service.rsid and cand.rsid == service.rsid and cand.std == service.std:
+                return cand
+
+        return service
+
+    def _adjust_poll_interval(self, now: datetime) -> None:
+        if self.engine.state.status in (STATE_AWAITING_CONFIRMATION, STATE_TRACKING):
+            target = POLL_ACTIVE_SEC
+        elif self._in_morning_window(now) or self._in_evening_window(now):
+            target = POLL_COMMUTE_WINDOW_SEC
+        else:
+            target = POLL_IDLE_SEC
+        self.update_interval = timedelta(seconds=target)
+
+    def _build_snapshot(self) -> dict[str, Any]:
+        return {
+            "journey": self.engine.state.to_dict(),
+            "homebound": self.homebound_rec.to_dict() if self.homebound_rec else None,
+            "outbound": self.outbound_rec.to_dict() if self.outbound_rec else None,
+            "config": {
+                "home_station": self.home_station,
+                "home_station_name": station_name(self.home_station),
+                "work_station": self.work_station,
+                "work_station_name": station_name(self.work_station),
+                "primary_via": self.primary_via,
+                "primary_via_name": station_name(self.primary_via),
+                "fallback_via": self.fallback_via,
+                "fallback_via_name": station_name(self.fallback_via),
+                "has_service_details_key": self.client.has_service_details_key,
+            },
+        }
+
+    # --- Public control methods (used by WebSocket API, buttons, notification actions) ---
+
+    async def async_select_option_by_id(
+        self,
+        option_id: str,
+        direction: str = DIRECTION_HOMEBOUND,
+    ) -> bool:
+        """Lock onto a specific JourneyOption chosen from the sidebar panel."""
+        rec = self.homebound_rec if direction == DIRECTION_HOMEBOUND else self.outbound_rec
+        target: JourneyOption | None = None
+        if rec:
+            for opt in rec.options:
+                if opt.option_id == option_id:
+                    target = opt
+                    break
+        if target is None:
+            return False
+
+        events = self.engine.lock_option(
+            target,
+            direction=direction,
+            lock_mode=LOCK_CONFIRMED,
+            now=dt_util.now(),
+        )
+        await self.notifier.async_dispatch_all(events)
+        self._adjust_poll_interval(dt_util.now())
+        self.async_set_updated_data(self._build_snapshot())
+        return True
+
+    async def async_select_prompted_index(self, index: int) -> bool:
+        """Lock onto one of the prompted options tapped in a notification."""
+        opts = self.engine.state.prompted_options
+        if not (0 <= index < len(opts)):
+            return False
+        events = self.engine.lock_option(
+            opts[index],
+            direction=DIRECTION_HOMEBOUND,
+            lock_mode=LOCK_CONFIRMED,
+            now=dt_util.now(),
+        )
+        await self.notifier.async_dispatch_all(events)
+        self._adjust_poll_interval(dt_util.now())
+        self.async_set_updated_data(self._build_snapshot())
+        return True
+
+    async def async_dismiss_prompt(self) -> None:
+        self.engine.dismiss_prompt(now=dt_util.now())
+        self._adjust_poll_interval(dt_util.now())
+        self.async_set_updated_data(self._build_snapshot())
+
+    async def async_cancel_journey(self) -> None:
+        self.engine.reset()
+        self._adjust_poll_interval(dt_util.now())
+        self.async_set_updated_data(self._build_snapshot())
+
+    async def async_stop_at_interchange(self) -> None:
+        events = self.engine.stop_at_interchange(now=dt_util.now())
+        await self.notifier.async_dispatch_all(events)
+        self.async_set_updated_data(self._build_snapshot())
+
+    async def async_send_manual_partner_update(self) -> None:
+        """Send an on-demand progress summary to Jo."""
+        st = self.engine.state
+        if st.status != STATE_TRACKING or not st.active_service:
+            return
+        dest_name = station_name(st.destination_crs)
+        next_part = (
+            f" Next stop: {st.next_stop_name} ({st.next_stop_eta})."
+            if st.next_stop_name
+            else ""
+        )
+        delay_part = f" ({st.delay_minutes} mins late)" if st.delay_minutes >= 2 else ""
+        msg = (
+            f"{self.engine.commuter_name} is on the {st.active_service.std} train"
+            f"{delay_part}, due {dest_name} at {st.eta_destination or 'TBC'}.{next_part}"
+        )
+        await self.notifier.async_dispatch(
+            NotificationEvent(
+                recipient="partner",
+                kind="milestone",
+                title="Train Update",
+                message=msg,
+                tag="train_tracker_jo",
+            )
+        )
+        self.engine._log_event(dt_util.now(), "partner", msg)
+        self.async_set_updated_data(self._build_snapshot())
+
+    async def async_force_refresh_both(self) -> None:
+        """Force an immediate refresh of both outbound and homebound corridors."""
+        now = dt_util.now()
+        outbound_res, homebound_res = await asyncio.gather(
+            self._async_fetch_corridor(DIRECTION_OUTBOUND, now),
+            self._async_fetch_corridor(DIRECTION_HOMEBOUND, now),
+            return_exceptions=True,
+        )
+        if not isinstance(outbound_res, Exception):
+            self.outbound_rec = outbound_res
+        if not isinstance(homebound_res, Exception):
+            self.homebound_rec = homebound_res
+        self.async_set_updated_data(self._build_snapshot())

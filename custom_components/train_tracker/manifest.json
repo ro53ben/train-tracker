@@ -1,0 +1,11 @@
+{
+  "domain": "train_tracker",
+  "name": "Train Tracker",
+  "codeowners": ["@ro53ben"],
+  "config_flow": true,
+  "dependencies": ["http", "panel_custom", "websocket_api"],
+  "documentation": "https://github.com/ro53ben/train-tracker",
+  "iot_class": "cloud_polling",
+  "requirements": [],
+  "version": "0.1.0"
+}
