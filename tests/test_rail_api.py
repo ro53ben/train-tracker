@@ -233,4 +233,52 @@ def test_target_hhmm_to_ldbsvws_time_anchors_and_handles_midnight() -> None:
     assert target_hhmm_to_ldbsvws_time("00:10", now=late) == "20261231T000700"
 
 
+def test_parse_service_details_staff_rid_extracts_board_platform_and_progress() -> None:
+    payload = {
+        "rid": "202612308143774",
+        "trainid": "2F65",
+        "operator": "South Western Railway",
+        "locations": [
+            {
+                "locationName": "London Waterloo",
+                "crs": "WAT",
+                "platform": "3",
+                "std": "2026-12-30T21:20:00",
+                "atd": "2026-12-30T21:20:00",
+            },
+            {
+                "locationName": "Vauxhall",
+                "crs": "VXH",
+                "platform": "7",
+                "sta": "2026-12-30T21:23:00",
+                "ata": "2026-12-30T21:23:00",
+                "atd": "2026-12-30T21:24:00",
+            },
+            {
+                "locationName": "Surbiton",
+                "crs": "SUR",
+                "sta": "2026-12-30T21:44:00",
+                "eta": "2026-12-30T21:45:00",
+            },
+            {
+                "locationName": "Weybridge",
+                "crs": "WYB",
+                "sta": "2026-12-30T21:58:00",
+                "eta": "2026-12-30T21:59:00",
+            },
+        ],
+    }
+
+    svc = parse_service_details(payload, service_id="202612308143774", board_crs="WAT")
+    assert svc is not None
+    assert svc.std == "21:20"
+    assert svc.platform == "3"
+    assert svc.board_crs == "WAT"
+    assert svc.calling_point("WAT").has_passed is True
+    assert svc.calling_point("VXH").has_passed is True
+    assert svc.calling_point("SUR").has_passed is False
+    assert svc.calling_point("WYB").effective_time_str == "21:59"
+
+
+
 

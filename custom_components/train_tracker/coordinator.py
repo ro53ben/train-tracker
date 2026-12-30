@@ -445,7 +445,10 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     ) -> TrainService | None:
         """Refresh a single tracked service via Service Details or live downstream board."""
         if self.client.has_service_details_key:
-            detailed = await self.client.async_get_service_details(service.service_id)
+            detailed = await self.client.async_get_service_details(
+                service.service_id,
+                board_crs=service.board_crs,
+            )
             if detailed is not None:
                 return detailed
 

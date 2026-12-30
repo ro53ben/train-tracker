@@ -10,7 +10,8 @@ DEFAULT_DEPARTURES_URL = (
     "1010-live-arrival-and-departure-boards---staff-version1_0/LDBSVWS/api/20220120"
 )
 DEFAULT_SERVICE_DETAILS_URL = (
-    "https://api1.raildata.org.uk/1010-service-details1_2/LDBWS/api/20220120"
+    "https://api1.raildata.org.uk/"
+    "1010-query-services-and-service-details1_0/LDBSVWS/api/20220120"
 )
 USER_AGENT = "HomeAssistant-TrainTracker/0.1"
 

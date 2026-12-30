@@ -271,7 +271,12 @@ class RailDataClient:
                 return svc
         return None
 
-    async def async_get_service_details(self, service_id: str) -> TrainService | None:
+    async def async_get_service_details(
+        self,
+        service_id: str,
+        *,
+        board_crs: str = "",
+    ) -> TrainService | None:
         """Fetch full live details for a single service ID / RID."""
         if not self._service_details_key or not service_id:
             return None
@@ -285,7 +290,7 @@ class RailDataClient:
         except RailApiError as err:
             _LOGGER.debug("GetServiceDetails failed for %s: %s", service_id, err)
             return None
-        return parse_service_details(payload, service_id=service_id)
+        return parse_service_details(payload, service_id=service_id, board_crs=board_crs)
 
 
 def _extract_calling_points(
@@ -562,6 +567,7 @@ def parse_service_details(
     payload: dict[str, Any],
     *,
     service_id: str,
+    board_crs: str = "",
 ) -> TrainService | None:
     """Parse a GetServiceDetails (LDBWS) or GetServiceDetailsByRID (LDBSVWS) response."""
     if not payload or not isinstance(payload, dict):
@@ -569,27 +575,54 @@ def parse_service_details(
 
     # Staff Version GetServiceDetailsByRID returns a flat 'locations' list
     if "locations" in payload and isinstance(payload["locations"], list):
-        all_points = _extract_staff_locations(payload["locations"], is_previous=False)
+        raw_locs = payload["locations"]
+        all_points = _extract_staff_locations(raw_locs, is_previous=False)
         origin_cp = all_points[0] if all_points else CallingPoint("", "")
         dest_cp = all_points[-1] if all_points else CallingPoint("", "")
+
+        target_board = board_crs.upper() if board_crs else origin_cp.crs
+        board_raw: dict[str, Any] | None = None
+        for item in raw_locs:
+            if isinstance(item, dict) and str(item.get("crs") or "").upper() == target_board:
+                board_raw = item
+                break
+
+        std = _iso_to_hhmm(board_raw.get("std")) if board_raw else origin_cp.st
+        etd_raw = _iso_to_hhmm(board_raw.get("etd")) if board_raw else origin_cp.et
+        atd_raw = _iso_to_hhmm(board_raw.get("atd")) if board_raw else origin_cp.at
+        plat = board_raw.get("platform") if board_raw else None
+        if plat == "TBC" or (board_raw and board_raw.get("platformIsHidden")):
+            plat = None
+        is_cancelled = bool(payload.get("isCancelled", False)) or bool(
+            board_raw and board_raw.get("isCancelled", False)
+        )
+        if is_cancelled:
+            etd = "Cancelled"
+        elif atd_raw:
+            etd = atd_raw
+        elif etd_raw and std and etd_raw != std:
+            etd = etd_raw
+        else:
+            etd = "On time"
+
         return TrainService(
             service_id=str(payload.get("rid") or service_id),
             origin_crs=origin_cp.crs,
             origin_name=origin_cp.location_name,
             destination_crs=dest_cp.crs,
             destination_name=dest_cp.location_name,
-            std=origin_cp.st,
-            etd=origin_cp.at or origin_cp.et or origin_cp.st,
+            std=std or origin_cp.st,
+            etd=etd,
             sta=dest_cp.st,
             eta=dest_cp.at or dest_cp.et or dest_cp.st,
-            platform=None,
+            platform=str(plat) if plat is not None else None,
             operator=str(payload.get("operator") or ""),
             rsid=payload.get("rsid") or payload.get("trainid"),
-            is_cancelled=bool(payload.get("isCancelled", False)),
+            is_cancelled=is_cancelled,
             delay_reason=_normalize_reason(payload.get("delayReason")),
             cancel_reason=_normalize_reason(payload.get("cancelReason")),
             calling_points=all_points,
-            board_crs=origin_cp.crs,
+            board_crs=target_board,
         )
 
     crs = str(payload.get("crs") or "").upper()
