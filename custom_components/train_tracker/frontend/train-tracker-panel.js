@@ -119,7 +119,9 @@ class TrainTrackerPanel extends HTMLElement {
       const msg = { type: "train_tracker/state" };
       if (this._selectedEntryId) msg.entry_id = this._selectedEntryId;
       this._state = await this._hass.callWS(msg);
-      if (this._state?.selected_entry_id) {
+      // Only adopt server's entry_id on first load; never let a stale response
+      // overwrite an explicit tab selection the user has already made.
+      if (!this._selectedEntryId && this._state?.selected_entry_id) {
         this._selectedEntryId = this._state.selected_entry_id;
       }
       this._error = null;
@@ -140,7 +142,20 @@ class TrainTrackerPanel extends HTMLElement {
       if (this._selectedEntryId) msg.entry_id = this._selectedEntryId;
       const result = await this._hass.callWS(msg);
       this._delayRepayEntries = result?.entries || [];
-      this._render();
+      // Update only the delay repay section in-place to avoid a full re-render
+      // race with the already-wired main DOM.
+      const section = this.shadowRoot?.querySelector(".dr-section-host");
+      if (section) {
+        try {
+          section.innerHTML = this._renderDelayRepay();
+          this._wireDelayRepay();
+        } catch (e) {
+          console.error("[TrainTracker] delay repay render error:", e);
+        }
+      } else {
+        // Section not in DOM yet — fall back to full render.
+        this._render();
+      }
     } catch (err) {
       console.error("[TrainTracker] delay_repay_log fetch failed:", err);
     }
@@ -149,17 +164,17 @@ class TrainTrackerPanel extends HTMLElement {
   _toggleClaimExpand(entryId) {
     this._expandedClaimId = this._expandedClaimId === entryId ? null : entryId;
     this._copiedField = null;
-    this._render();
+    this._updateDelayRepaySection();
   }
 
   async _copyField(fieldKey, value) {
     try {
       await navigator.clipboard.writeText(value);
       this._copiedField = fieldKey;
-      this._render();
+      this._updateDelayRepaySection();
       setTimeout(() => {
         this._copiedField = null;
-        this._render();
+        this._updateDelayRepaySection();
       }, 1800);
     } catch (_) {}
   }
@@ -173,7 +188,7 @@ class TrainTrackerPanel extends HTMLElement {
         claimed: !currentlyClaimed,
       });
       this._delayRepayEntries = result?.entries || [];
-      this._render();
+      this._updateDelayRepaySection();
     } catch (_) {
       // non-critical
     }
@@ -187,9 +202,6 @@ class TrainTrackerPanel extends HTMLElement {
       const msg = { type, ...payload };
       if (this._selectedEntryId) msg.entry_id = this._selectedEntryId;
       this._state = await this._hass.callWS(msg);
-      if (this._state?.selected_entry_id) {
-        this._selectedEntryId = this._state.selected_entry_id;
-      }
       this._error = null;
     } catch (err) {
       this._error = err?.message || "Action failed.";
@@ -1388,7 +1400,7 @@ class TrainTrackerPanel extends HTMLElement {
         }
 
         ${this._renderLog(journey)}
-        ${this._renderDelayRepay()}
+        <div class="dr-section-host">${(() => { try { return this._renderDelayRepay(); } catch(e) { console.error("[TrainTracker] delay repay render error:", e); return ""; } })()}</div>
       </main>
       ${this._renderSettingsModal()}
     `;
@@ -1468,8 +1480,25 @@ class TrainTrackerPanel extends HTMLElement {
       });
     }
 
-    // Wire up delay repay claim checkboxes
-    this.shadowRoot.querySelectorAll(".dr-claim-cb").forEach((cb) => {
+    this._wireDelayRepay();
+  }
+
+  _updateDelayRepaySection() {
+    const section = this.shadowRoot?.querySelector(".dr-section-host");
+    if (!section) return;
+    try {
+      section.innerHTML = this._renderDelayRepay();
+      this._wireDelayRepay();
+    } catch (e) {
+      console.error("[TrainTracker] delay repay render error:", e);
+    }
+  }
+
+  _wireDelayRepay() {
+    const root = this.shadowRoot?.querySelector(".dr-section-host") || this.shadowRoot;
+    if (!root) return;
+
+    root.querySelectorAll(".dr-claim-cb").forEach((cb) => {
       cb.addEventListener("change", () => {
         const delayId = cb.getAttribute("data-delay-id");
         const claimed = cb.getAttribute("data-claimed") === "1";
@@ -1477,8 +1506,7 @@ class TrainTrackerPanel extends HTMLElement {
       });
     });
 
-    // Wire up delay repay Claim → / Hide toggle buttons
-    this.shadowRoot.querySelectorAll(".dr-claim-btn").forEach((btn) => {
+    root.querySelectorAll(".dr-claim-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const idx = parseInt(btn.getAttribute("data-claim-entry-idx"), 10);
         const entry = (this._delayRepayEntries || [])[idx];
@@ -1486,8 +1514,7 @@ class TrainTrackerPanel extends HTMLElement {
       });
     });
 
-    // Wire up per-field copy buttons inside claim cards
-    this.shadowRoot.querySelectorAll(".cc-copy").forEach((btn) => {
+    root.querySelectorAll(".cc-copy").forEach((btn) => {
       btn.addEventListener("click", () => {
         const id  = btn.getAttribute("data-copy-id");
         const key = btn.getAttribute("data-copy-key");
