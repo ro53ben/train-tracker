@@ -73,6 +73,7 @@ from .const import (
     parse_action_id,
     station_name,
 )
+from .delay_repay import async_add_delay_repay_entry
 from .journey import JourneyEngine, NotificationEvent
 from .models import GpsFix, JourneyOption, JourneyState, RouteRecommendation, TrainService
 from .notifications import NotificationDispatcher
@@ -183,6 +184,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             hass, 1, f"{DOMAIN}.{entry.entry_id}.journey"
         )
         self._unsub_listeners: list[CALLBACK_TYPE] = []
+        self._delay_repay_logged = False
 
         super().__init__(
             hass,
@@ -463,6 +465,32 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if events:
                 await self.notifier.async_dispatch_all(events)
 
+            # Log delay repay on first arrival when ≥15 mins late
+            if (
+                self.engine.state.status == STATE_ARRIVED
+                and not self._delay_repay_logged
+                and self.engine.state.arrived_at is not None
+            ):
+                self._delay_repay_logged = True
+                opt = self.engine.state.active_option
+                await async_add_delay_repay_entry(
+                    self.hass,
+                    commuter_name=self.commuter_name,
+                    entry_id=self.entry.entry_id,
+                    direction=self.engine.state.direction,
+                    origin_crs=(
+                        opt.leg1.board_crs or self.home_station
+                        if opt
+                        else self.home_station
+                    ),
+                    destination_crs=self.engine.state.destination_crs,
+                    route_label=opt.route_label if opt else "Direct",
+                    planned_departure=opt.leg1.std if opt else None,
+                    planned_arrival=opt.destination_arrival if opt else None,
+                    actual_arrival_dt=self.engine.state.arrived_at,
+                    delay_minutes=self.engine.state.delay_minutes,
+                )
+
             if self.engine.state.status != STATE_IDLE or events:
                 await self._async_persist_state()
 
@@ -676,6 +704,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if target is None:
             return False
 
+        self._delay_repay_logged = False
         events = self.engine.lock_option(
             target,
             direction=direction,
@@ -713,6 +742,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_cancel_journey(self) -> None:
         self.engine.reset()
+        self._delay_repay_logged = False
         self._adjust_poll_interval(dt_util.now())
         await self._async_persist_state()
         self.async_set_updated_data(self._build_snapshot())

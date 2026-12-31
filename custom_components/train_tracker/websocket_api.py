@@ -48,6 +48,7 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import TrainTrackerCoordinator
+from .delay_repay import async_load_delay_repay_log, async_mark_delay_repay_claimed
 
 
 def _get_coordinators(hass: HomeAssistant) -> dict[str, TrainTrackerCoordinator]:
@@ -105,6 +106,8 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_get_user_settings)
     websocket_api.async_register_command(hass, ws_save_user_settings)
     websocket_api.async_register_command(hass, ws_save_shared_api_keys)
+    websocket_api.async_register_command(hass, ws_delay_repay_log)
+    websocket_api.async_register_command(hass, ws_delay_repay_mark_claimed)
 
 
 @websocket_api.websocket_command(
@@ -429,3 +432,45 @@ async def ws_save_shared_api_keys(
             "has_service_details_key": bool(saved.get(CONF_SERVICE_DETAILS_API_KEY)),
         },
     )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/delay_repay_log",
+        vol.Optional("entry_id"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_delay_repay_log(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return all delay repay log entries, newest first."""
+    entries = await async_load_delay_repay_log(hass)
+    entry_id_filter = msg.get("entry_id")
+    if entry_id_filter:
+        entries = [e for e in entries if e.get("entry_id") == entry_id_filter]
+    connection.send_result(msg["id"], {"entries": list(reversed(entries))})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/delay_repay_mark_claimed",
+        vol.Required("delay_id"): str,
+        vol.Required("claimed"): bool,
+    }
+)
+@websocket_api.async_response
+async def ws_delay_repay_mark_claimed(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Toggle the claimed status on a delay repay log entry."""
+    entries = await async_mark_delay_repay_claimed(
+        hass,
+        delay_id=msg["delay_id"],
+        claimed=bool(msg["claimed"]),
+    )
+    connection.send_result(msg["id"], {"entries": list(reversed(entries))})

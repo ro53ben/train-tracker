@@ -18,6 +18,7 @@ class TrainTrackerPanel extends HTMLElement {
     this._settingsOpen = false;
     this._settingsPayload = null;
     this._savingSettings = false;
+    this._delayRepayEntries = null;
     this._pollTimer = null;
   }
 
@@ -125,6 +126,36 @@ class TrainTrackerPanel extends HTMLElement {
     } finally {
       this._loading = false;
       this._render();
+    }
+    // Load delay repay log in background (non-blocking)
+    this._fetchDelayRepay();
+  }
+
+  async _fetchDelayRepay() {
+    if (!this._hass) return;
+    try {
+      const msg = { type: "train_tracker/delay_repay_log" };
+      if (this._selectedEntryId) msg.entry_id = this._selectedEntryId;
+      const result = await this._hass.callWS(msg);
+      this._delayRepayEntries = result?.entries || [];
+      this._render();
+    } catch (_) {
+      // non-critical — log quietly
+    }
+  }
+
+  async _toggleDelayRepayClaimed(delayId, currentlyClaimed) {
+    if (!this._hass) return;
+    try {
+      const result = await this._hass.callWS({
+        type: "train_tracker/delay_repay_mark_claimed",
+        delay_id: delayId,
+        claimed: !currentlyClaimed,
+      });
+      this._delayRepayEntries = result?.entries || [];
+      this._render();
+    } catch (_) {
+      // non-critical
     }
   }
 
@@ -547,6 +578,78 @@ class TrainTrackerPanel extends HTMLElement {
     `;
   }
 
+  _renderDelayRepay() {
+    const entries = this._delayRepayEntries;
+    if (!entries) return "";
+
+    const rows = entries
+      .slice(0, 50)
+      .map((e) => {
+        const claimed = Boolean(e.claimed);
+        const dateStr = e.date
+          ? new Date(e.date + "T12:00:00").toLocaleDateString("en-GB", {
+              weekday: "short",
+              day: "numeric",
+              month: "short",
+              year: "numeric",
+            })
+          : "";
+        const dirLabel = e.direction === "outbound" ? "→ Work" : "→ Home";
+        const route = this._escape(e.route_label || "Direct");
+        const planned =
+          e.planned_departure && e.planned_arrival
+            ? `${this._escape(e.planned_departure)} → ${this._escape(e.planned_arrival)}`
+            : e.planned_departure
+            ? `Dep ${this._escape(e.planned_departure)}`
+            : "";
+        const actual = e.actual_arrival ? `Arr ${this._escape(e.actual_arrival)}` : "";
+        const delay = `+${e.delay_minutes} min`;
+        return `
+          <div class="dr-row ${claimed ? "dr-claimed" : ""}">
+            <div class="dr-left">
+              <span class="dr-date">${this._escape(dateStr)}</span>
+              <span class="dr-route">${dirLabel} · ${route}</span>
+              ${planned ? `<span class="dr-times">${planned}${actual ? ` · actual ${actual}` : ""}</span>` : ""}
+            </div>
+            <div class="dr-right">
+              <span class="dr-delay ${claimed ? "" : "status-warn"}">${delay} late</span>
+              <label class="dr-claim-label" title="${claimed ? "Claimed — click to unmark" : "Mark as claimed"}">
+                <input
+                  type="checkbox"
+                  class="dr-claim-cb"
+                  data-delay-id="${this._escape(e.id)}"
+                  data-claimed="${claimed ? "1" : "0"}"
+                  ${claimed ? "checked" : ""}
+                />
+                ${claimed ? "Claimed ✓" : "Claim?"}
+              </label>
+            </div>
+          </div>
+        `;
+      })
+      .join("");
+
+    const unclaimed = entries.filter((e) => !e.claimed).length;
+    const badge =
+      unclaimed > 0
+        ? `<span class="dr-badge">${unclaimed} unclaimed</span>`
+        : `<span class="dr-badge dr-badge-ok">All claimed</span>`;
+
+    return `
+      <section class="card">
+        <div class="dr-header">
+          <h3>Delay Repay Log</h3>
+          ${badge}
+        </div>
+        ${
+          entries.length === 0
+            ? `<p class="empty">No eligible delays recorded yet (≥15 min threshold).</p>`
+            : `<div class="dr-list">${rows}</div>`
+        }
+      </section>
+    `;
+  }
+
   _renderSelectOptions(options, currentVal) {
     const list = [...(options || [])];
     if (currentVal && !list.some((o) => o.value === currentVal)) {
@@ -951,6 +1054,47 @@ class TrainTrackerPanel extends HTMLElement {
         .log-row { display: flex; align-items: center; gap: 8px; font-size: 0.84rem; }
         .log-time { font-family: monospace; color: var(--secondary-text-color, #aaa); }
         .empty { text-align: center; color: var(--secondary-text-color, #aaa); }
+        .dr-header { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+        .dr-header h3 { margin: 0; }
+        .dr-badge {
+          font-size: 0.75rem;
+          font-weight: 600;
+          padding: 2px 8px;
+          border-radius: 10px;
+          background: rgba(255,152,0,0.2);
+          color: var(--warning-color, #ff9800);
+        }
+        .dr-badge-ok {
+          background: rgba(76,175,80,0.15);
+          color: var(--success-color, #4caf50);
+        }
+        .dr-list { display: flex; flex-direction: column; gap: 6px; }
+        .dr-row {
+          display: flex;
+          align-items: flex-start;
+          justify-content: space-between;
+          gap: 12px;
+          padding: 8px 10px;
+          border-radius: 8px;
+          background: var(--secondary-background-color, rgba(255,255,255,0.05));
+          font-size: 0.83rem;
+        }
+        .dr-claimed { opacity: 0.55; }
+        .dr-left { display: flex; flex-direction: column; gap: 2px; flex: 1; min-width: 0; }
+        .dr-date { font-weight: 600; }
+        .dr-route { color: var(--secondary-text-color, #aaa); }
+        .dr-times { font-family: monospace; font-size: 0.8rem; color: var(--secondary-text-color, #aaa); }
+        .dr-right { display: flex; flex-direction: column; align-items: flex-end; gap: 4px; white-space: nowrap; }
+        .dr-delay { font-weight: 700; font-size: 0.88rem; }
+        .dr-claim-label {
+          display: flex;
+          align-items: center;
+          gap: 5px;
+          cursor: pointer;
+          font-size: 0.78rem;
+          color: var(--secondary-text-color, #aaa);
+        }
+        .dr-claim-cb { cursor: pointer; accent-color: var(--success-color, #4caf50); }
         .commuter-bar {
           display: flex;
           gap: 8px;
@@ -1122,6 +1266,7 @@ class TrainTrackerPanel extends HTMLElement {
         }
 
         ${this._renderLog(journey)}
+        ${this._renderDelayRepay()}
       </main>
       ${this._renderSettingsModal()}
     `;
@@ -1200,6 +1345,15 @@ class TrainTrackerPanel extends HTMLElement {
         this._saveSettings(settingsForm);
       });
     }
+
+    // Wire up delay repay claim checkboxes
+    this.shadowRoot.querySelectorAll(".dr-claim-cb").forEach((cb) => {
+      cb.addEventListener("change", () => {
+        const delayId = cb.getAttribute("data-delay-id");
+        const claimed = cb.getAttribute("data-claimed") === "1";
+        this._toggleDelayRepayClaimed(delayId, claimed);
+      });
+    });
   }
 }
 
