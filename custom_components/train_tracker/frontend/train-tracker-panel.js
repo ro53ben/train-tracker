@@ -18,7 +18,7 @@ class TrainTrackerPanel extends HTMLElement {
     this._settingsOpen = false;
     this._settingsPayload = null;
     this._savingSettings = false;
-    this._delayRepayEntries = null;
+    this._delayRepayEntries = [];
     this._pollTimer = null;
   }
 
@@ -139,8 +139,8 @@ class TrainTrackerPanel extends HTMLElement {
       const result = await this._hass.callWS(msg);
       this._delayRepayEntries = result?.entries || [];
       this._render();
-    } catch (_) {
-      // non-critical — log quietly
+    } catch (err) {
+      console.error("[TrainTracker] delay_repay_log fetch failed:", err);
     }
   }
 
