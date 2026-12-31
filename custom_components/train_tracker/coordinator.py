@@ -224,6 +224,8 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if restored is not None:
             restored.destination_crs = restored.destination_crs or self.home_station
             self.engine.state = restored
+            # Arrivals are logged before they're saved, so don't log this one again
+            self._delay_repay_logged = restored.status == STATE_ARRIVED
             self._adjust_poll_interval(now)
             if restored.status != STATE_IDLE:
                 _LOGGER.info(
@@ -318,17 +320,27 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 _LOGGER.debug("Background homebound refresh failed: %s", err)
                 return
 
-        options = self.homebound_rec.options if self.homebound_rec else []
-        events = self.engine.evaluate_approach_and_timeout(
-            now=now,
-            in_evening_window=self._in_evening_window(now),
-            homebound_options=options,
-        )
+        events = self._evaluate_prompt(now)
         if events:
             await self.notifier.async_dispatch_all(events)
             self._adjust_poll_interval(now)
             await self._async_persist_state()
             self.async_set_updated_data(self._build_snapshot())
+
+    def _evaluate_prompt(self, now: datetime) -> list[NotificationEvent]:
+        """Send the "which train?" prompt, or expire or auto-answer one already sent."""
+        events = self.engine.evaluate_approach_and_timeout(
+            now=now,
+            in_evening_window=self._in_evening_window(now),
+            homebound_options=self.homebound_rec.options if self.homebound_rec else [],
+        )
+        st = self.engine.state
+        if st.status == STATE_IDLE:
+            self._clear_original_plan()
+        elif st.status == STATE_TRACKING and st.active_option:
+            # Trains matched by GPS, and journeys restored after a restart, have no plan yet
+            self._capture_original_plan(st.active_option)
+        return events
 
     @callback
     def _handle_notification_action(self, event: Event) -> None:
@@ -339,18 +351,27 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.hass.async_create_task(self._async_process_notification_action(suffix))
 
     async def _async_process_notification_action(self, suffix: str) -> None:
-        if suffix == ACTION_NOT_TRAVELLING:
+        action, _, option_id = suffix.partition(":")
+        if action in (
+            ACTION_END_JOURNEY,
+            ACTION_STOP_AT_INTERCHANGE,
+            ACTION_CONNECTION_MISSED,
+        ) and not self.engine.is_tracking(option_id):
+            _LOGGER.debug("Ignoring %s: that journey is over", action)
+            return
+
+        if action == ACTION_NOT_TRAVELLING:
             await self.async_dismiss_prompt()
-        elif suffix == ACTION_END_JOURNEY:
+        elif action == ACTION_END_JOURNEY:
             await self.async_cancel_journey()
-        elif suffix == ACTION_STOP_AT_INTERCHANGE:
+        elif action == ACTION_STOP_AT_INTERCHANGE:
             await self.async_stop_at_interchange()
-        elif suffix == ACTION_CONNECTION_MADE:
+        elif action == ACTION_CONNECTION_MADE:
             pass  # already tracking leg2 — dismiss is enough
-        elif suffix == ACTION_CONNECTION_MISSED:
+        elif action == ACTION_CONNECTION_MISSED:
             await self.async_handle_missed_connection()
-        elif suffix.startswith(ACTION_SELECT_PREFIX):
-            idx_str = suffix.removeprefix(ACTION_SELECT_PREFIX)
+        elif action.startswith(ACTION_SELECT_PREFIX):
+            idx_str = action.removeprefix(ACTION_SELECT_PREFIX)
             try:
                 idx = int(idx_str)
             except ValueError:
@@ -447,15 +468,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                         )
                     )
 
-            # Evaluate approach / timeout
-            home_opts = self.homebound_rec.options if self.homebound_rec else []
-            events.extend(
-                self.engine.evaluate_approach_and_timeout(
-                    now=now,
-                    in_evening_window=self._in_evening_window(now),
-                    homebound_options=home_opts,
-                )
-            )
+            events.extend(self._evaluate_prompt(now))
 
             # Prior short-formed service warnings during active commute windows
             if self._in_morning_window(now) and self.outbound_rec:
@@ -723,7 +736,6 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         if target is None:
             return False
 
-        self._delay_repay_logged = False
         self._capture_original_plan(target)
         events = self.engine.lock_option(
             target,
@@ -745,7 +757,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._capture_original_plan(opts[index])
         events = self.engine.lock_option(
             opts[index],
-            direction=DIRECTION_HOMEBOUND,
+            direction=self.engine.state.direction,
             lock_mode=LOCK_CONFIRMED,
             now=dt_util.now(),
         )
@@ -763,6 +775,8 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     def _capture_original_plan(self, opt: JourneyOption) -> None:
         """Record the originally planned times on first lock only; ignore rebooks."""
+        if self.engine.state.status == STATE_ARRIVED:
+            self._clear_original_plan()  # that journey is over, so this is a new one
         if self._original_planned_arrival is not None:
             return
         self._original_planned_departure = opt.leg1.std
@@ -771,6 +785,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self._original_route_label = opt.route_label
 
     def _clear_original_plan(self) -> None:
+        self._delay_repay_logged = False
         self._original_planned_departure = None
         self._original_planned_arrival = None
         self._original_origin_crs = None
@@ -778,7 +793,6 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
     async def async_cancel_journey(self) -> None:
         self.engine.reset()
-        self._delay_repay_logged = False
         self._clear_original_plan()
         self._adjust_poll_interval(dt_util.now())
         await self._async_persist_state()
@@ -799,6 +813,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             st.active_service.board_crs if st.active_service else None
         )
         destination_crs = st.destination_crs or self.home_station
+        missed_id = st.active_service.service_id if st.active_service else None
 
         if not interchange_crs:
             await self.async_cancel_journey()
@@ -818,7 +833,8 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         alternatives: list[JourneyOption] = []
         for svc in services:
-            if svc.is_cancelled or not svc.calls_at(destination_crs):
+            # The missed train can still be on the board for a minute or two
+            if svc.service_id == missed_id or svc.is_cancelled or not svc.calls_at(destination_crs):
                 continue
             final_arr = _service_arrival_at(svc, destination_crs)
             alternatives.append(
@@ -840,40 +856,12 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if len(alternatives) >= 3:
                 break
 
-        self.engine.reset()
-        self._delay_repay_logged = False
-
         if not alternatives:
-            await self._async_persist_state()
-            self.async_set_updated_data(self._build_snapshot())
+            await self.async_cancel_journey()
             return
 
-        self.engine.state.status = STATE_AWAITING_CONFIRMATION
-        self.engine.state.direction = st.direction
-        self.engine.state.destination_crs = destination_crs
-        self.engine.state.prompted_options = alternatives
-
-        lines = []
-        for i, opt in enumerate(alternatives):
-            dep = opt.leg1.effective_departure or opt.leg1.std or "?"
-            arr = opt.destination_arrival or "?"
-            plat = f" P{opt.leg1.platform}" if opt.leg1.platform else ""
-            lines.append(f"{i+1}. {dep}{plat} → arr {arr}")
-
-        await self.notifier.async_dispatch(
-            NotificationEvent(
-                recipient="commuter",
-                kind="prompt",
-                title=f"Next trains from {interchange_crs}",
-                message=(
-                    f"Sorry you missed it. Next options to "
-                    f"{station_name(destination_crs)}:\n" + "\n".join(lines)
-                ),
-                tag="train_tracker_missed_conn",
-                options=alternatives,
-            )
-        )
-
+        event = self.engine.prompt_next_trains(alternatives, now=dt_util.now())
+        await self.notifier.async_dispatch(event)
         self._adjust_poll_interval(dt_util.now())
         await self._async_persist_state()
         self.async_set_updated_data(self._build_snapshot())

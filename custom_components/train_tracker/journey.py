@@ -108,10 +108,20 @@ class JourneyEngine:
         if len(self._gps_history) > 30:
             self._gps_history = self._gps_history[-30:]
 
+    def is_tracking(self, option_id: str) -> bool:
+        """True while this is the journey being tracked, and it hasn't finished."""
+        return (
+            self.state.status == STATE_TRACKING
+            and self.state.active_option is not None
+            and self.state.active_option.option_id == option_id
+        )
+
     def dismiss_prompt(self, *, now: datetime, snooze_minutes: int = 45) -> None:
         """User tapped 'Not travelling' — return to idle and suppress re-prompting."""
         self._dismissed_until = now + timedelta(minutes=snooze_minutes)
-        self.reset()
+        # An old prompt can still be on the phone, so it mustn't end a journey it didn't start
+        if self.state.status != STATE_TRACKING or self.state.prompted_options:
+            self.reset()
 
     def reset(self) -> None:
         """Reset journey state back to idle while preserving daily short-form dedup set."""
@@ -209,30 +219,32 @@ class JourneyEngine:
                     )
                     self._log_event(now, "commuter", msg)
 
+            candidates = self.state.prompted_options or homebound_options
+            # The work station, or the interchange after a missed connection
+            origin_crs = (candidates[0].leg1.board_crs if candidates else "") or self.work_station
             elapsed = now - self.state.prompted_at
-            departed = has_departed_station(self._gps_history, self.work_station)
+            departed = has_departed_station(self._gps_history, origin_crs)
             timed_out = elapsed >= timedelta(minutes=self.response_timeout_min)
 
-            if timed_out and departed:
-                candidates = self.state.prompted_options or homebound_options
+            if elapsed >= timedelta(minutes=max(45, self.response_timeout_min * 4)):
+                # Prompt expired — go back to idle quietly
+                self.reset()
+            elif timed_out and departed:
                 guessed = guess_train_from_gps(
                     self._gps_history,
                     candidates,
                     now=now,
-                    origin_crs=self.work_station,
+                    origin_crs=origin_crs,
                 )
                 if guessed is not None:
                     events.extend(
                         self.lock_option(
                             guessed,
-                            direction=DIRECTION_HOMEBOUND,
+                            direction=self.state.direction,
                             lock_mode=LOCK_GPS_GUESSED,
                             now=now,
                         )
                     )
-            elif elapsed >= timedelta(minutes=max(45, self.response_timeout_min * 4)):
-                # Never left station and prompt expired — go back to idle quietly
-                self.reset()
 
         return events
 
@@ -296,6 +308,7 @@ class JourneyEngine:
                     title="Train Tracker: Auto-matched train",
                     message=msg,
                     tag="train_tracker_guess",
+                    options=[option],
                 )
             )
             self._log_event(ts, "commuter", msg)
@@ -356,6 +369,42 @@ class JourneyEngine:
             )
             self._log_event(ts, "partner", msg)
         return events
+
+    def prompt_next_trains(
+        self,
+        options: list[JourneyOption],
+        *,
+        now: datetime,
+    ) -> NotificationEvent:
+        """Missed connection: ask which of the next trains from the interchange to track."""
+        destination_crs = self.state.destination_crs
+        self.reset()  # keeps the direction
+        self.state.status = STATE_AWAITING_CONFIRMATION
+        self.state.destination_crs = destination_crs
+        self.state.prompted_at = now
+        self.state.prompted_options = options
+
+        interchange_crs = options[0].leg1.board_crs
+        lines = []
+        for i, opt in enumerate(options, start=1):
+            dep = opt.leg1.effective_departure or "?"
+            plat = f" P{opt.leg1.platform}" if opt.leg1.platform else ""
+            lines.append(f"{i}. {dep}{plat} → arr {opt.destination_arrival or '?'}")
+
+        self._log_event(
+            now, "commuter", f"Offered the next trains from {station_name(interchange_crs)}"
+        )
+        return NotificationEvent(
+            recipient="commuter",
+            kind="prompt",
+            title=f"Next trains from {interchange_crs}",
+            message=(
+                f"Sorry you missed it. Next options to {station_name(destination_crs)}:\n"
+                + "\n".join(lines)
+            ),
+            tag="train_tracker_missed_conn",
+            options=options,
+        )
 
     def update_active_service(
         self,
@@ -526,6 +575,7 @@ class JourneyEngine:
                         title=f"{station_name(interchange_crs)} Connection Alert",
                         message=alert_msg,
                         tag="train_tracker_conn",
+                        options=[opt],
                     )
                 )
                 self._log_event(ts, "commuter", alert_msg)
@@ -553,6 +603,7 @@ class JourneyEngine:
                         title=f"Did you make the {dep}?",
                         message=msg,
                         tag="train_tracker_conn_prompt",
+                        options=[opt],
                     )
                 )
                 self._log_event(ts, "commuter", msg)

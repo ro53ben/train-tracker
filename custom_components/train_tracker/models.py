@@ -110,12 +110,15 @@ class TrainService:
     @property
     def status_text(self) -> str:
         """Human-readable status (On time, Delayed, Cancelled, Exp HH:MM)."""
+        from .routing import compute_delay_minutes  # routing imports this module
+
         if self.is_cancelled or self.etd == "Cancelled":
             return "Cancelled"
-        if not self.etd or self.etd == "On time":
-            return "On time"
         if self.etd == "Delayed":
             return "Delayed"
+        # Once a train has left, etd is the time it went
+        if compute_delay_minutes(self.std, self.etd) == 0:
+            return "On time"
         return f"Exp {self.etd}"
 
     def calling_point(self, crs: str) -> CallingPoint | None:

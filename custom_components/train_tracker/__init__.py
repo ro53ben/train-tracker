@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-import json
 import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -64,6 +63,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
     """Serve the bundled JS module and register the Train Tracker sidebar panel."""
     from homeassistant.components import panel_custom
     from homeassistant.components.http import StaticPathConfig
+    from homeassistant.loader import async_get_integration
 
     frontend_dir = Path(__file__).parent / "frontend"
     await hass.http.async_register_static_paths(
@@ -76,11 +76,7 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
         ]
     )
 
-    manifest_path = Path(__file__).parent / "manifest.json"
-    try:
-        version = json.loads(manifest_path.read_text(encoding="utf-8")).get("version", "0")
-    except OSError:
-        version = "0"
+    version = str((await async_get_integration(hass, DOMAIN)).version)
 
     await panel_custom.async_register_panel(
         hass,

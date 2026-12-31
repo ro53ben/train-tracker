@@ -133,6 +133,9 @@ class NotificationDispatcher:
             )
             return actions
 
+        # These buttons change a journey, so say which one: they can be tapped long after it's over
+        option_id = event.options[0].option_id if event.options else ""
+
         if event.kind == "gps_guess":
             return [
                 {
@@ -141,7 +144,7 @@ class NotificationDispatcher:
                     "uri": f"/{PANEL_URL_PATH}",
                 },
                 {
-                    "action": build_action_id(self._entry_id, ACTION_END_JOURNEY),
+                    "action": build_action_id(self._entry_id, f"{ACTION_END_JOURNEY}:{option_id}"),
                     "title": "Not on train",
                 },
             ]
@@ -149,7 +152,9 @@ class NotificationDispatcher:
         if event.kind == "connection_risk":
             return [
                 {
-                    "action": build_action_id(self._entry_id, ACTION_STOP_AT_INTERCHANGE),
+                    "action": build_action_id(
+                        self._entry_id, f"{ACTION_STOP_AT_INTERCHANGE}:{option_id}"
+                    ),
                     "title": "Stop at interchange",
                 },
                 {
@@ -166,7 +171,9 @@ class NotificationDispatcher:
                     "title": "Yes, on it ✓",
                 },
                 {
-                    "action": build_action_id(self._entry_id, ACTION_CONNECTION_MISSED),
+                    "action": build_action_id(
+                        self._entry_id, f"{ACTION_CONNECTION_MISSED}:{option_id}"
+                    ),
                     "title": "No, missed it ✗",
                 },
             ]

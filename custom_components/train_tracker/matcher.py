@@ -150,7 +150,13 @@ def guess_train_from_gps(
     post_depart_fixes: list[GpsFix] = []
     for fix in fixes:
         d = distance_to_station_m(fix.latitude, fix.longitude, origin_crs)
-        if d is not None and d >= 900.0:
+        if d is None:
+            continue
+        if d < 900.0:
+            # At the station, so any earlier fixes were the journey to it
+            depart_fix = None
+            post_depart_fixes = []
+        else:
             if depart_fix is None:
                 depart_fix = fix
             post_depart_fixes.append(fix)

@@ -10,6 +10,12 @@ from typing import Any
 import pytest
 
 from custom_components.train_tracker import rail_api
+from custom_components.train_tracker.const import (
+    FALLBACK_CORRIDOR_CRS,
+    PRIMARY_CORRIDOR_CRS,
+    STATIONS,
+)
+from custom_components.train_tracker.models import TrainService
 from custom_components.train_tracker.rail_api import (
     RailDataClient,
     find_staff_service_by_rid,
@@ -345,3 +351,23 @@ def test_live_trains_station_list_has_real_unique_codes() -> None:
     assert stations["WAT"] == "London Waterloo"
     assert stations["WYB"] == "Weybridge"
     assert stations["ASN"] == "Addlestone"
+
+    # The stations used for GPS matching have the same codes
+    assert {*PRIMARY_CORRIDOR_CRS, *FALLBACK_CORRIDOR_CRS} <= STATIONS.keys()
+    for crs, (name, _, _) in STATIONS.items():
+        assert stations[crs].startswith(name)
+
+
+@pytest.mark.parametrize(
+    ("etd", "expected"),
+    [
+        ("23:58", "On time"),  # already left, on time
+        ("23:57", "On time"),  # left a few seconds early
+        ("00:03", "Exp 00:03"),
+        ("Delayed", "Delayed"),
+        ("Cancelled", "Cancelled"),
+    ],
+)
+def test_status_text(etd: str, expected: str) -> None:
+    service = TrainService("rid", "WAT", "", "WOK", "", std="23:58", etd=etd)
+    assert service.status_text == expected
