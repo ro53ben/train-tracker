@@ -80,17 +80,24 @@ def _iso_to_hhmm(val: Any) -> str | None:
 
 
 def _normalize_reason(val: Any) -> str | None:
-    """Normalize Darwin delay/cancel reason (string or LDBSVWS reason object)."""
+    """Normalize Darwin delay/cancel reason (string or LDBSVWS reason object).
+
+    The Staff LDBSVWS returns delayReason as a complex type with a numeric reason
+    code (zeep exposes it as {'near': bool, 'Value': int}) rather than a plain string.
+    """
     if not val:
         return None
     if isinstance(val, str):
-        return val
+        return val.strip() or None
     if isinstance(val, dict):
+        # Human-readable text (non-staff endpoint)
         if val.get("text"):
-            return str(val["text"])
-        if val.get("value") is not None:
-            return f"Delay code {val['value']}"
-    return str(val)
+            return str(val["text"]).strip() or None
+        # zeep Staff LDBSVWS: {'near': bool, 'Value': <reason_code>}
+        code = val.get("Value") or val.get("value") or val.get("_value_1")
+        if code is not None:
+            return f"Delay code {code}"
+    return None
 
 
 def _compute_lateness_sec(
