@@ -65,6 +65,7 @@ from .const import (
     POLL_AWAITING_PLATFORM_SEC,
     POLL_COMMUTE_WINDOW_SEC,
     POLL_IDLE_SEC,
+    STATE_ARRIVED,
     STATE_AWAITING_CONFIRMATION,
     STATE_IDLE,
     STATE_TRACKING,
@@ -385,6 +386,15 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     else:
                         self.homebound_rec = res
 
+            # Auto-clear completed arrived journeys after 20 minutes
+            if (
+                self.engine.state.status == STATE_ARRIVED
+                and self.engine.state.arrived_at is not None
+                and (now - self.engine.state.arrived_at) >= timedelta(minutes=20)
+            ):
+                self.engine.reset()
+                await self._async_persist_state()
+
             # Update active locked train if tracking
             if self.engine.state.status == STATE_TRACKING and self.engine.state.active_service:
                 opt = self.engine.state.active_option
@@ -578,7 +588,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 break
 
         for crs in probe_stations:
-            cp = service.calling_point(crs)
+            cp = service.calling_point_after_board(crs)
             target_hhmm = (cp.st or cp.effective_time_str) if cp else None
             found = await self.client.async_find_service_on_board(
                 crs,
@@ -600,7 +610,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         """Return True when waiting for a departure platform to be allocated."""
         st = self.engine.state
         if st.status == STATE_TRACKING and st.active_service:
-            origin_cp = st.active_service.calling_point(st.active_service.board_crs)
+            origin_cp = st.active_service.calling_point_after_board(st.active_service.board_crs)
             origin_passed = origin_cp.has_passed if origin_cp else False
             if not origin_passed and not st.active_service.platform:
                 return True

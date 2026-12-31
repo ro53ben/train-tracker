@@ -126,9 +126,26 @@ class TrainService:
                 return cp
         return None
 
+    def calling_points_from_board(self) -> list[CallingPoint]:
+        """Return calling points starting from board_crs onward (if board_crs is present)."""
+        if self.board_crs:
+            board = self.board_crs.upper()
+            for idx, cp in enumerate(self.calling_points):
+                if cp.crs.upper() == board:
+                    return self.calling_points[idx:]
+        return self.calling_points
+
+    def calling_point_after_board(self, crs: str) -> CallingPoint | None:
+        """Find a calling point at or after board_crs (safe for circular/loop services)."""
+        target = crs.upper()
+        for cp in self.calling_points_from_board():
+            if cp.crs.upper() == target:
+                return cp
+        return None
+
     def calls_at(self, crs: str) -> bool:
-        """Return True if this service calls at the given CRS code."""
-        return self.calling_point(crs) is not None
+        """Return True if this service calls at `crs` at or after board_crs."""
+        return self.calling_point_after_board(crs) is not None
 
     def is_short_formed(self, threshold: int = DEFAULT_SHORT_FORM_COACHES) -> bool:
         """Return True if carriage count is known and at or below short-form threshold."""
@@ -318,6 +335,7 @@ class JourneyState:
     last_passed_lateness_sec: int | None = None
     last_passed_lateness_text: str | None = None
     prompted_at: datetime | None = None
+    arrived_at: datetime | None = None
     prompted_options: list[JourneyOption] = field(default_factory=list)
     sent_milestones: set[str] = field(default_factory=set)
     last_notified_eta: str | None = None
@@ -363,6 +381,7 @@ class JourneyState:
         payload = self.to_dict()
         payload["saved_at"] = saved_at.isoformat()
         payload["prompted_at"] = self.prompted_at.isoformat() if self.prompted_at else None
+        payload["arrived_at"] = self.arrived_at.isoformat() if self.arrived_at else None
         payload["prompted_options"] = [o.to_dict() for o in self.prompted_options]
         payload["sent_milestones"] = sorted(self.sent_milestones)
         payload["last_notified_eta"] = self.last_notified_eta
@@ -412,6 +431,13 @@ class JourneyState:
                 prompted_at = datetime.fromisoformat(data["prompted_at"])
             except ValueError:
                 prompted_at = None
+
+        arrived_at: datetime | None = None
+        if isinstance(data.get("arrived_at"), str):
+            try:
+                arrived_at = datetime.fromisoformat(data["arrived_at"])
+            except ValueError:
+                arrived_at = None
 
         if status == STATE_IDLE:
             return cls(
@@ -467,6 +493,7 @@ class JourneyState:
             ),
             last_passed_lateness_text=data.get("last_passed_lateness_text"),
             prompted_at=prompted_at,
+            arrived_at=arrived_at,
             prompted_options=[
                 JourneyOption.from_dict(o)
                 for o in (data.get("prompted_options") or [])

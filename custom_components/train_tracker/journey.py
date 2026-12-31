@@ -270,6 +270,7 @@ class JourneyEngine:
         self.state.last_connecting_platform_notified = (
             option.leg2.platform if option.leg2 else None
         )
+        self.state.arrived_at = None
 
         self._update_next_and_passed_stops(option.leg1)
 
@@ -376,7 +377,7 @@ class JourneyEngine:
         self._update_next_and_passed_stops(updated_active)
 
         # 1. Platform allocation, platform change, and short-form alerts
-        origin_cp = updated_active.calling_point(updated_active.board_crs)
+        origin_cp = updated_active.calling_point_after_board(updated_active.board_crs)
         origin_passed = origin_cp.has_passed if origin_cp else False
         if not origin_passed:
             sf_evt = self._check_service_short_formed(updated_active, ts=ts)
@@ -429,7 +430,7 @@ class JourneyEngine:
         interchange_crs = opt.interchange_crs if opt else None
 
         if self.state.active_leg_index == 1 and interchange_crs and self.state.connecting_service:
-            inter_cp = updated_active.calling_point(interchange_crs)
+            inter_cp = updated_active.calling_point_after_board(interchange_crs)
             if inter_cp and inter_cp.effective_time_str:
                 self.state.eta_interchange = inter_cp.effective_time_str
                 self.state.delay_minutes = compute_delay_minutes(
@@ -496,7 +497,7 @@ class JourneyEngine:
             self.state.connection_status = conn_status
 
             # Update final destination ETA from Leg 2
-            dest_cp = conn_svc.calling_point(self.state.destination_crs)
+            dest_cp = conn_svc.calling_point_after_board(self.state.destination_crs)
             if dest_cp and dest_cp.effective_time_str:
                 self.state.eta_destination = dest_cp.effective_time_str
 
@@ -545,7 +546,7 @@ class JourneyEngine:
                 self._update_next_and_passed_stops(conn_svc)
         else:
             # Single-leg or currently on Leg 2
-            dest_cp = updated_active.calling_point(self.state.destination_crs)
+            dest_cp = updated_active.calling_point_after_board(self.state.destination_crs)
             if dest_cp and dest_cp.effective_time_str:
                 self.state.eta_destination = dest_cp.effective_time_str
                 self.state.delay_minutes = compute_delay_minutes(
@@ -558,31 +559,37 @@ class JourneyEngine:
         if self.state.direction == DIRECTION_HOMEBOUND:
             events.extend(self._evaluate_partner_updates(updated_active, ts))
 
-        # 4. Check arrival at final destination (triggers as soon as train arrives at platform)
-        final_cp = self.state.active_service.calling_point(self.state.destination_crs)
-        if final_cp and (final_cp.has_passed or final_cp.is_at_station):
-            self.state.status = STATE_ARRIVED
-            if (
-                self.state.direction == DIRECTION_HOMEBOUND
-                and f"arrived:{self.state.destination_crs}" not in self.state.sent_milestones
-            ):
-                self.state.sent_milestones.add(f"arrived:{self.state.destination_crs}")
-                arr_time = final_cp.at or final_cp.effective_time_str or ""
-                arr_suffix = f" ({arr_time})" if arr_time and ":" in arr_time else ""
-                msg = (
-                    f"{self.commuter_name}'s train has arrived at "
-                    f"{station_name(self.state.destination_crs)}{arr_suffix}."
-                )
-                events.append(
-                    NotificationEvent(
-                        recipient="partner",
-                        kind="arrived",
-                        title="Train Arrived",
-                        message=msg,
-                        tag="train_tracker_jo",
+        # 4. Check arrival at final destination ONLY when on the final leg (no pending connection)
+        #    and strictly at or after board_crs (so a loop train originating at WAT never triggers
+        #    premature arrival on Leg 1 ASN -> WYB).
+        if self.state.connecting_service is None:
+            final_cp = self.state.active_service.calling_point_after_board(
+                self.state.destination_crs
+            )
+            if final_cp and (final_cp.has_passed or final_cp.is_at_station):
+                self.state.status = STATE_ARRIVED
+                self.state.arrived_at = ts
+                if (
+                    self.state.direction == DIRECTION_HOMEBOUND
+                    and f"arrived:{self.state.destination_crs}" not in self.state.sent_milestones
+                ):
+                    self.state.sent_milestones.add(f"arrived:{self.state.destination_crs}")
+                    arr_time = final_cp.at or final_cp.effective_time_str or ""
+                    arr_suffix = f" ({arr_time})" if arr_time and ":" in arr_time else ""
+                    msg = (
+                        f"{self.commuter_name}'s train has arrived at "
+                        f"{station_name(self.state.destination_crs)}{arr_suffix}."
                     )
-                )
-                self._log_event(ts, "partner", msg)
+                    events.append(
+                        NotificationEvent(
+                            recipient="partner",
+                            kind="arrived",
+                            title="Train Arrived",
+                            message=msg,
+                            tag="train_tracker_jo",
+                        )
+                    )
+                    self._log_event(ts, "partner", msg)
 
         return events
 
@@ -632,8 +639,8 @@ class JourneyEngine:
             self.state.last_notified_eta = self.state.eta_destination
             self.state.last_notified_delay_reason = self.state.delay_reason
 
-        # B. Key intermediate station milestones (only passed stops, never destination here)
-        for cp in service.calling_points:
+        # B. Key intermediate station milestones (only stops from board_crs onward)
+        for cp in service.calling_points_from_board():
             crs = cp.crs.upper()
             if crs == self.state.destination_crs:
                 continue

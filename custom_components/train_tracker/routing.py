@@ -104,7 +104,7 @@ def format_margin(margin_sec: int | None) -> str:
 
 
 def _service_arrival_at(service: TrainService, target_crs: str) -> str | None:
-    cp = service.calling_point(target_crs)
+    cp = service.calling_point_after_board(target_crs)
     return cp.effective_time_str if cp else None
 
 

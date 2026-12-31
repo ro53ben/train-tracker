@@ -465,5 +465,119 @@ def test_last_passed_lateness_formatting_and_short_formed_prior_warnings() -> No
     assert engine.state.last_passed_lateness_text == "Late +02:21"
 
 
+def test_morning_loop_leg1_originating_at_wat_does_not_prematurely_arrive() -> None:
+    """Regression: 08:34 ASN -> WYB loop train originated at WAT (07:21) before ASN.
+
+    With destination_crs='WAT', WAT at index 0 (already passed!) must NOT trigger
+    premature STATE_ARRIVED while still on Leg 1 at Chertsey / Addlestone.
+    """
+    engine = JourneyEngine()
+    leg1 = TrainService(
+        service_id="loop_wat_asn_wyb",
+        origin_crs="WAT",
+        origin_name="London Waterloo",
+        destination_crs="WYB",
+        destination_name="Weybridge",
+        std="08:34",
+        etd="On time",
+        platform="1",
+        board_crs="ASN",
+        calling_points=[
+            CallingPoint("WAT", "London Waterloo", st="07:21", at="07:21", is_previous=True),
+            CallingPoint("VIR", "Virginia Water", st="08:26", at="08:26", is_previous=True),
+            CallingPoint("CHY", "Chertsey", st="08:31", at="08:31", is_previous=True),
+            CallingPoint("ASN", "Addlestone", st="08:34", et="08:34"),
+            CallingPoint("WYB", "Weybridge", st="08:38", et="08:38"),
+        ],
+    )
+    leg2 = TrainService(
+        service_id="wyb_wat_0843",
+        origin_crs="WYB",
+        origin_name="Weybridge",
+        destination_crs="WAT",
+        destination_name="London Waterloo",
+        std="08:43",
+        etd="On time",
+        platform="2",
+        board_crs="WYB",
+        calling_points=[
+            CallingPoint("WYB", "Weybridge", st="08:43", et="08:43"),
+            CallingPoint("SUR", "Surbiton", st="08:54", et="08:54"),
+            CallingPoint("WAT", "London Waterloo", st="09:22", et="09:22"),
+        ],
+    )
+    opt = JourneyOption(
+        option_id="primary:loop_wat_asn_wyb:wyb_wat_0843",
+        route_label="Via Weybridge",
+        corridor="primary",
+        leg1=leg1,
+        leg2=leg2,
+        interchange_crs="WYB",
+        interchange_arrival="08:38",
+        interchange_departure="08:43",
+        destination_crs="WAT",
+        destination_arrival="09:22",
+        connection_margin_sec=270,
+    )
+
+    # Confirm loop train originating at WAT does not claim to call at WAT *after* ASN
+    assert leg1.calls_at("WAT") is False
+    assert leg1.calls_at("WYB") is True
+
+    engine.lock_option(opt, direction=DIRECTION_OUTBOUND, now=datetime(2026, 12, 31, 8, 31))
+    engine.update_active_service(leg1, updated_connecting=leg2, now=datetime(2026, 12, 31, 8, 32))
+
+    # Must still be tracking Leg 1 approaching Addlestone — NOT arrived!
+    assert engine.state.status == STATE_TRACKING
+    assert engine.state.active_leg_index == 1
+    assert engine.state.next_stop_crs == "ASN"
+
+    # Train arrives at Weybridge -> hands off to Leg 2
+    leg1_at_wyb = TrainService(
+        service_id="loop_wat_asn_wyb",
+        origin_crs="WAT",
+        origin_name="London Waterloo",
+        destination_crs="WYB",
+        destination_name="Weybridge",
+        std="08:34",
+        etd="08:34",
+        platform="1",
+        board_crs="ASN",
+        calling_points=[
+            CallingPoint("WAT", "London Waterloo", st="07:21", at="07:21", is_previous=True),
+            CallingPoint("ASN", "Addlestone", st="08:34", at="08:34", is_previous=True),
+            CallingPoint("WYB", "Weybridge", st="08:38", at="08:38", is_previous=True),
+        ],
+    )
+    engine.update_active_service(
+        leg1_at_wyb, updated_connecting=leg2, now=datetime(2026, 12, 31, 8, 38)
+    )
+    assert engine.state.status == STATE_TRACKING
+    assert engine.state.active_leg_index == 2
+    assert engine.state.connecting_service is None
+
+    # Leg 2 arrives at Waterloo -> NOW journey marks STATE_ARRIVED!
+    leg2_arrived = TrainService(
+        service_id="wyb_wat_0843",
+        origin_crs="WYB",
+        origin_name="Weybridge",
+        destination_crs="WAT",
+        destination_name="London Waterloo",
+        std="08:43",
+        etd="08:43",
+        platform="2",
+        board_crs="WYB",
+        calling_points=[
+            CallingPoint("WYB", "Weybridge", st="08:43", at="08:43", is_previous=True),
+            CallingPoint("SUR", "Surbiton", st="08:54", at="08:54", is_previous=True),
+            CallingPoint("WAT", "London Waterloo", st="09:22", at="09:22", is_previous=True),
+        ],
+    )
+    engine.update_active_service(leg2_arrived, now=datetime(2026, 12, 31, 9, 22))
+    assert engine.state.status == STATE_ARRIVED
+    assert engine.state.arrived_at == datetime(2026, 12, 31, 9, 22)
+
+
+
 
 

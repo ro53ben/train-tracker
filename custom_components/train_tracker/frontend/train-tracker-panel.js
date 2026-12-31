@@ -183,25 +183,58 @@ class TrainTrackerPanel extends HTMLElement {
         ? "status-warn"
         : "status-ok";
 
-    const callingPoints = (svc?.calling_points || [])
-      .map((cp) => {
-        const cls = cp.is_cancelled
-          ? "cp-cancelled"
-          : cp.has_passed
-          ? "cp-passed"
-          : cp.crs === journey.next_stop_crs
-          ? "cp-next"
-          : "cp-upcoming";
-        const timeStr = cp.at || cp.et || cp.st || "";
-        return `
+    const allCps = svc?.calling_points || [];
+    const boardIdx = svc?.board_crs
+      ? allCps.findIndex((cp) => cp.crs === svc.board_crs)
+      : -1;
+    const startIdx = boardIdx > 2 ? boardIdx - 2 : 0;
+    const alightCrs = conn
+      ? journey.active_option?.interchange_crs
+      : journey.destination_crs;
+    const alightIdx = alightCrs
+      ? allCps.findIndex((cp, i) => i >= Math.max(0, boardIdx) && cp.crs === alightCrs)
+      : -1;
+    const endIdx =
+      alightIdx >= 0 && alightIdx + 3 < allCps.length ? alightIdx + 3 : allCps.length;
+    const visibleCps = allCps.slice(startIdx, endIdx);
+    const hiddenBefore = startIdx;
+    const hiddenAfter = allCps.length - endIdx;
+
+    const beforeRow =
+      hiddenBefore > 0
+        ? `<div class="cp-row cp-passed"><span class="cp-name">… ${hiddenBefore} earlier stops from ${this._escape(
+            svc?.origin_name || ""
+          )}</span></div>`
+        : "";
+    const afterRow =
+      hiddenAfter > 0
+        ? `<div class="cp-row cp-passed"><span class="cp-name">… continues to ${this._escape(
+            svc?.destination_name || ""
+          )}</span></div>`
+        : "";
+
+    const callingPoints =
+      beforeRow +
+      visibleCps
+        .map((cp) => {
+          const cls = cp.is_cancelled
+            ? "cp-cancelled"
+            : cp.has_passed
+            ? "cp-passed"
+            : cp.crs === journey.next_stop_crs
+            ? "cp-next"
+            : "cp-upcoming";
+          const timeStr = cp.at || cp.et || cp.st || "";
+          return `
           <div class="cp-row ${cls}">
             <span class="cp-dot"></span>
             <span class="cp-name">${this._escape(cp.location_name)}</span>
             <span class="cp-time">${this._escape(timeStr)}</span>
           </div>
         `;
-      })
-      .join("");
+        })
+        .join("") +
+      afterRow;
 
     const connBlock = conn
       ? `
