@@ -17,6 +17,8 @@ from homeassistant.util import dt as dt_util
 
 from .api_store import get_cached_api_keys
 from .const import (
+    ACTION_CONNECTION_MADE,
+    ACTION_CONNECTION_MISSED,
     ACTION_END_JOURNEY,
     ACTION_NOT_TRAVELLING,
     ACTION_SELECT_PREFIX,
@@ -339,6 +341,10 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             await self.async_cancel_journey()
         elif suffix == ACTION_STOP_AT_INTERCHANGE:
             await self.async_stop_at_interchange()
+        elif suffix == ACTION_CONNECTION_MADE:
+            pass  # already tracking leg2 — dismiss is enough
+        elif suffix == ACTION_CONNECTION_MISSED:
+            await self.async_handle_missed_connection()
         elif suffix.startswith(ACTION_SELECT_PREFIX):
             idx_str = suffix.removeprefix(ACTION_SELECT_PREFIX)
             try:
@@ -750,6 +756,94 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
     async def async_stop_at_interchange(self) -> None:
         events = self.engine.stop_at_interchange(now=dt_util.now())
         await self.notifier.async_dispatch_all(events)
+        await self._async_persist_state()
+        self.async_set_updated_data(self._build_snapshot())
+
+    async def async_handle_missed_connection(self) -> None:
+        """User confirmed they missed the interchange connection — fetch alternatives."""
+        st = self.engine.state
+        interchange_crs = (
+            st.active_option.interchange_crs if st.active_option else None
+        ) or (
+            st.active_service.board_crs if st.active_service else None
+        )
+        destination_crs = st.destination_crs or self.home_station
+
+        if not interchange_crs:
+            await self.async_cancel_journey()
+            return
+
+        try:
+            services = await self.client.async_get_departures(
+                interchange_crs,
+                filter_crs=destination_crs,
+                num_rows=5,
+            )
+        except Exception:  # noqa: BLE001
+            await self.async_cancel_journey()
+            return
+
+        from .routing import _service_arrival_at, diff_minutes
+
+        alternatives: list[JourneyOption] = []
+        for svc in services:
+            if svc.is_cancelled or not svc.calls_at(destination_crs):
+                continue
+            final_arr = _service_arrival_at(svc, destination_crs)
+            alternatives.append(
+                JourneyOption(
+                    option_id=f"missed:{svc.service_id}",
+                    route_label=f"From {interchange_crs}",
+                    corridor="direct",
+                    leg1=svc,
+                    leg2=None,
+                    interchange_crs=None,
+                    destination_crs=destination_crs,
+                    destination_arrival=final_arr,
+                    total_duration_min=diff_minutes(svc.effective_departure, final_arr),
+                    connection_status="direct",
+                    is_viable=True,
+                    notes=f"Departs {interchange_crs} after missed connection",
+                )
+            )
+            if len(alternatives) >= 3:
+                break
+
+        self.engine.reset()
+        self._delay_repay_logged = False
+
+        if not alternatives:
+            await self._async_persist_state()
+            self.async_set_updated_data(self._build_snapshot())
+            return
+
+        self.engine.state.status = STATE_AWAITING_CONFIRMATION
+        self.engine.state.direction = st.direction
+        self.engine.state.destination_crs = destination_crs
+        self.engine.state.prompted_options = alternatives
+
+        lines = []
+        for i, opt in enumerate(alternatives):
+            dep = opt.leg1.effective_departure or opt.leg1.std or "?"
+            arr = opt.destination_arrival or "?"
+            plat = f" P{opt.leg1.platform}" if opt.leg1.platform else ""
+            lines.append(f"{i+1}. {dep}{plat} → arr {arr}")
+
+        await self.notifier.async_dispatch(
+            NotificationEvent(
+                recipient="commuter",
+                kind="prompt",
+                title=f"Next trains from {interchange_crs}",
+                message=(
+                    f"Sorry you missed it. Next options to "
+                    f"{station_name(destination_crs)}:\n" + "\n".join(lines)
+                ),
+                tag="train_tracker_missed_conn",
+                options=alternatives,
+            )
+        )
+
+        self._adjust_poll_interval(dt_util.now())
         await self._async_persist_state()
         self.async_set_updated_data(self._build_snapshot())
 

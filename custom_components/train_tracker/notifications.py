@@ -8,6 +8,8 @@ from typing import Any
 from homeassistant.core import HomeAssistant
 
 from .const import (
+    ACTION_CONNECTION_MADE,
+    ACTION_CONNECTION_MISSED,
     ACTION_END_JOURNEY,
     ACTION_NOT_TRAVELLING,
     ACTION_SELECT_PREFIX,
@@ -75,6 +77,7 @@ class NotificationDispatcher:
             "platform_allocated",
             "platform_change",
             "connection_risk",
+            "connection_prompt",
             "short_formed",
         ):
             data_payload["ttl"] = 0
@@ -153,6 +156,18 @@ class NotificationDispatcher:
                     "action": "URI",
                     "title": "Open Train Tracker",
                     "uri": f"/{PANEL_URL_PATH}",
+                },
+            ]
+
+        if event.kind == "connection_prompt":
+            return [
+                {
+                    "action": build_action_id(self._entry_id, ACTION_CONNECTION_MADE),
+                    "title": "Yes, on it ✓",
+                },
+                {
+                    "action": build_action_id(self._entry_id, ACTION_CONNECTION_MISSED),
+                    "title": "No, missed it ✗",
                 },
             ]
 

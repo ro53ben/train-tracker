@@ -531,6 +531,32 @@ class JourneyEngine:
                 self._log_event(ts, "commuter", alert_msg)
                 self.state.last_connection_alert = conn_status
 
+            # Prompt commuter to confirm tight connection when leg1 reaches interchange
+            prompt_key = f"connection_prompt:{interchange_crs}"
+            if (
+                inter_cp
+                and (inter_cp.has_passed or inter_cp.is_at_station)
+                and conn_status in (CONN_TIGHT, CONN_AT_RISK)
+                and prompt_key not in self.state.sent_milestones
+            ):
+                self.state.sent_milestones.add(prompt_key)
+                dep = conn_svc.effective_departure or conn_svc.std or "?"
+                plat = f" (Platform {conn_svc.platform})" if conn_svc.platform else ""
+                msg = (
+                    f"Did you board the {dep}{plat} connection at "
+                    f"{station_name(interchange_crs)}?"
+                )
+                events.append(
+                    NotificationEvent(
+                        recipient="commuter",
+                        kind="connection_prompt",
+                        title=f"Did you make the {dep}?",
+                        message=msg,
+                        tag="train_tracker_conn_prompt",
+                    )
+                )
+                self._log_event(ts, "commuter", msg)
+
             # Handoff to Leg 2 once Leg 1 arrives at interchange
             if (
                 inter_cp
