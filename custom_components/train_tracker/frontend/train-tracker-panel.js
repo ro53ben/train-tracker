@@ -3,258 +3,38 @@
  * Native Web Component (no build step required), styled with HA theme tokens.
  */
 
-// UK National Rail station CRS lookup for Live Trains autocomplete.
-// Format: [CRS, Name] — sorted by name.
-const LIVE_STATIONS = [
-  ["ABW","Abbey Wood"],["ACN","Acton Main Line"],["ACT","Acton Central"],
-  ["ADM","Adisham"],["ADN","Addlestone"],["ASN","Addlestone"],["AGT","Agate"],
-  ["AHD","Ashtead"],["AIG","Aigburth"],["AIN","Aintree"],["ALF","Alfreton"],
-  ["ALM","Altrincham"],["ALV","Alvechurch"],["AND","Andover"],["ANF","Anfield"],
-  ["ANG","Angmering"],["ANK","Anniesland"],["APD","Apperley Bridge"],
-  ["ARD","Ardrossan Harbour"],["ARG","Ardgay"],["ARL","Arlesey"],
-  ["ASF","Ashford (Surrey)"],["ASI","Ashington"],["ASK","Askam"],
-  ["ATE","Attercliffe Road"],["ATT","Attleborough"],["AVF","Avoncliff"],
-  ["AYH","Aylesbury"],["AYL","Aylesbury Vale Parkway"],
-  ["BAB","Bamber Bridge"],["BAD","Badminton"],["BAI","Baildon"],
-  ["BAL","Balham"],["BAN","Bangor (Gwynedd)"],["BAR","Barking"],
-  ["BAS","Basingstoke"],["BAT","Bath Spa"],["BAW","Barnham"],
-  ["BBN","Blackburn"],["BBW","Bletchley"],["BCH","Birchwood"],
-  ["BCN","Bracknell"],["BDI","Bradford Interchange"],["BDM","Birkenhead"],
-  ["BDQ","Bradford Forster Square"],["BEF","Belford"],["BEL","Belfast"],
-  ["BEM","Bermuda Park"],["BEN","Benfleet"],["BER","Berwick-upon-Tweed"],
-  ["BEU","Beumlah"],["BEX","Bexhill"],["BFR","London Blackfriars"],
-  ["BGN","Burgess Hill"],["BHM","Birmingham New Street"],
-  ["BHO","Birmingham Moor Street"],["BHV","Birmingham Hall Green"],
-  ["BIL","Billericay"],["BIM","Birchington-on-Sea"],["BIS","Bishop's Stortford"],
-  ["BKG","Bookham"],["BKH","Blackheath"],["BKL","Birkdale"],
-  ["BKM","Beckenham Junction"],["BKN","Blackfriars Bridge"],
-  ["BLD","Blandford Forum"],["BLE","Bletchingley"],
-  ["BLV","Bellevue"],["BMH","Bournemouth"],["BMO","Brockenhurst"],
-  ["BMS","Bromley South"],["BMT","Bromsgrove"],["BMY","Bromley North"],
-  ["BNA","Barnstaple"],["BNH","Binnegar"],["BNT","Burnham"],
-  ["BOG","Bo'ness"],["BON","Bonnybridge"],["BOP","Borough Green"],
-  ["BOR","Bordon"],["BOX","Box Hill & Westhumble"],["BPN","Brentwood"],
-  ["BPT","Brampton (Cumbria)"],["BRH","Brighton"],["BRI","Bristol Temple Meads"],
-  ["BRK","Birkenhead Central"],["BRL","Brockley"],["BRM","Bromborough"],
-  ["BRO","Bromsgrove"],["BRS","Bristol Parkway"],["BSK","Bassingbourn"],
-  ["BSN","Bishopstone"],["BSS","Bassenthwaite"],
-  ["BUG","Burgess Hill"],["BUL","Bullgill"],["BUX","Buxton"],
-  ["BWY","Broadway"],["BYF","Byfleet & New Haw"],
-  ["CAR","Carlisle"],["CBE","Cambridge"],["CBR","Cambridge North"],
-  ["CCH","Chichester"],["CDF","Cardiff Central"],["CDN","Cardiff Queen Street"],
-  ["CFN","Cliffe"],["CGA","Clapham"],["CGN","Cogenhoe"],
-  ["CHC","Chingford"],["CHD","Chandlers Ford"],["CHE","Chelmsford"],
-  ["CHI","Chislehurst"],["CHK","Cheadle Hulme"],["CHL","Cheltenham Spa"],
-  ["CHM","Cheam"],["CHN","Cheshunt"],["CHO","Chorleywood"],
-  ["CHR","Chertsey"],["CHT","Chatham"],["CHX","London Charing Cross"],
-  ["CIL","Clitheroe"],["CIM","Chipping Norton"],
-  ["CIT","City Thameslink"],["CKL","Cockfosters"],
-  ["CLJ","Clapham Junction"],["CLT","Clacton-on-Sea"],
-  ["CMB","Camberwell"],["CMR","Cambridge Road"],
-  ["CNM","Cheltenham"],["CNR","Canary Wharf"],["CNW","Carnforth"],
-  ["COB","Cobham & Stoke d'Abernon"],["COV","Coventry"],
-  ["CRE","Crewe"],["CRS","Crystal Palace"],["CSA","Chessington South"],
-  ["CSN","Chessington North"],["CST","London Cannon Street"],
-  ["CTK","London City Thameslink"],["CTN","Croydon"],["CTR","Canterbury West"],
-  ["CUX","Chingford"],["CWL","Cowal"],["CWU","Cowden"],
-  ["DAL","Dalmuir"],["DAN","Danzey"],["DAR","Darlington"],
-  ["DAT","Dartford"],["DBY","Derby"],["DCH","Dorchester South"],
-  ["DCW","Dorchester West"],["DFD","Deptford"],["DGN","Dingwall"],
-  ["DGL","Douglas"],["DGT","Dalgety Bay"],["DID","Didcot Parkway"],
-  ["DKG","Docking"],["DLR","Dalmarnock"],["DNC","Doncaster"],
-  ["DNG","Dinmore"],["DNR","Dunrobin Castle"],["DON","Doncaster"],
-  ["DOR","Dorking"],["DPS","Dorking Deepdene"],["DRF","Driffield"],
-  ["DRG","Drigg"],["DRM","Drumchapel"],["DUD","Dudley Port"],
-  ["DUR","Durham"],["DWN","Downham Market"],
-  ["EAD","East Didsbury"],["EAG","East Grinstead"],["EAR","Earley"],
-  ["EBN","Ebbsfleet International"],["ECR","East Croydon"],
-  ["EDB","Edinburgh Waverley"],["EFF","Effingham Junction"],
-  ["EGH","Egham"],["EGT","East Grinstead"],["ELD","Eldroth"],
-  ["ELR","Elgin"],["ELY","Ely"],["EML","East Midlands Parkway"],
-  ["ENF","Enfield Chase"],["EPS","Epsom"],["EPW","Epsom Downs"],
-  ["ESH","Esher"],["EUS","London Euston"],["EWL","Ewell East"],
-  ["EWW","Ewell West"],["EXC","Exeter Central"],["EXD","Exeter St Davids"],
-  ["FAV","Faversham"],["FCN","Fenchurch Street"],["FEL","Feltham"],
-  ["FER","Ferndown"],["FGT","Folkestone Central"],["FKK","Folkestone West"],
-  ["FLD","Fleet"],["FLT","Flitwick"],["FLW","Fallodon"],
-  ["FMR","Farnborough (Main)"],["FNR","Farnham"],["FNW","Farnborough North"],
-  ["FOK","Folkestone Harbour"],["FPK","Finsbury Park"],["FRB","Fratton"],
-  ["FRD","Farncombe"],["FRM","Fairmile"],["FRT","Frant"],
-  ["FTN","Farington"],["GBK","Greenbank"],["GCR","Grange Court"],
-  ["GCT","Greenwich"],["GFD","Guildford"],["GLC","Glasgow Central"],
-  ["GLD","Glasgow Queen Street"],["GLE","Glenrothes"],
-  ["GLQ","Glasgow Queen Street"],["GMB","Gomshall"],["GNH","Greenhill"],
-  ["GNW","Greenwich"],["GOD","Godalming"],["GOO","Goole"],
-  ["GRA","Gravesend"],["GRB","Grays"],["GRI","Grimsby Town"],
-  ["GRN","Granton"],["GRS","Gorse Hill"],["GRT","Grantham"],
-  ["GSD","Garsdale"],["GTW","Gatwick Airport"],["GUI","Guildford"],
-  ["GUN","Gunnersbury"],["GWS","Gillingham (Dorset)"],
-  ["HAB","Hamble"],["HAD","Hadley Wood"],["HAG","Hagley"],
-  ["HAI","Hale"],["HAJ","Hackney"],["HAL","Halifax"],
-  ["HAM","Hampton"],["HAN","Handforth"],["HAO","Hampton Court"],
-  ["HAR","Harrow & Wealdstone"],["HAS","Haslemere"],["HAV","Havant"],
-  ["HBN","Hebburn"],["HBT","Harbottle"],["HCB","Herne Bay"],
-  ["HDE","Huddersfied"],["HEL","Helensburgh Central"],["HFN","Henfaes"],
-  ["HGN","Hagley"],["HGS","Highams Park"],["HGT","Highgate"],
-  ["HHB","Hitchin"],["HHE","Herne Hill"],["HIG","Highbridge & Burnham"],
-  ["HIN","Hinckley"],["HIT","Hitchin"],["HLD","Halewood"],
-  ["HLN","Halling"],["HLY","Horley"],["HML","Huddersfield"],
-  ["HMN","Hammersmith"],["HMT","Hampton Court"],["HND","Hindon"],
-  ["HNH","Henley-in-Arden"],["HNW","Henley-on-Thames"],
-  ["HOK","Hook"],["HON","Honiton"],["HOO","Hoo Junction"],
-  ["HOR","Horsham"],["HOV","Hove"],["HPA","Horspath"],
-  ["HPD","Hampden Park"],["HPE","Hope (Derbyshire)"],
-  ["HRM","Hertford North"],["HRN","Horton"],["HRS","Horsforth"],
-  ["HRW","Harwich Town"],["HSB","Haslingden"],["HSL","Hessle"],
-  ["HST","Hastings"],["HTS","Hatfield"],["HTV","Hertford East"],
-  ["HUD","Huddersfield"],["HUL","Hull"],["HUN","Huntingdon"],
-  ["HVN","Havant"],["HWB","Harrowby"],["HWD","Horwich Parkway"],
-  ["HWW","Horwich"],["HYS","Hayes (Kent)"],
-  ["IFD","Ifield"],["IFT","Inverkeithing"],["INV","Inverness"],
-  ["IPS","Ipswich"],["ISL","Isleworth"],
-  ["KBW","Kew Bridge"],["KCK","Kings Cross"],["KGN","Kingston"],
-  ["KGT","Kingston"],["KGX","London King's Cross"],
-  ["KLY","Keighley"],["KMK","Kilmarnock"],["KNA","Knottingley"],
-  ["KNF","Kensington Olympia"],["KNL","Kenley"],["KSN","Kensington"],
-  ["KTN","Kettering"],["KWB","Kew Bridge"],
-  ["LAN","Lancaster"],["LAR","Largs"],["LAS","Latchmere"],
-  ["LBG","London Bridge"],["LCK","Lockerbie"],["LCN","Luton Airport Pkwy"],
-  ["LDS","Leeds"],["LEC","Leagrave"],["LEH","Leigh-on-Sea"],
-  ["LEN","Leamington Spa"],["LEO","Leiston"],["LEW","Lewes"],
-  ["LGB","Littlehampton"],["LGN","Legbourne Road"],["LGS","Loughborough"],
-  ["LHD","Leatherhead"],["LHS","Liss"],["LIG","Liverpool Central"],
-  ["LIP","Liphook"],["LIS","Liss"],["LIT","Littlehaven"],
-  ["LIV","Liverpool Lime Street"],["LMS","Liverpool South Parkway"],
-  ["LNR","Llandrindod"],["LNW","Llandudno Junction"],
-  ["LOC","Lockerbie"],["LOM","Loughborough Midland"],
-  ["LPH","Liphook"],["LPT","Lipton"],
-  ["LRB","Larbert"],["LRC","Lancing"],["LRH","Leigh"],
-  ["LST","London Liverpool Street"],["LTN","Luton"],
-  ["LUT","Luton Airport Parkway"],
-  ["LWS","Lewisham"],["LYD","Lydney"],
-  ["MAI","Maidenhead"],["MAN","Manchester Piccadilly"],["MAR","Margate"],
-  ["MBK","Millbrook (Hants)"],["MBR","Marylebone"],
-  ["MCB","Machynlleth"],["MCV","Manchester Victoria"],
-  ["MDB","Middlesbrough"],["MDW","Medway"],["MED","Medstead & Four Marks"],
-  ["MEL","Melksham"],["MFD","Maidstone East"],["MFL","Maidstone West"],
-  ["MGM","Mulgrave"],["MHM","Mitcham Junction"],["MHS","Mitcham Eastfields"],
-  ["MIA","Millom"],["MKC","London Marylebone"],["MKT","Market Harborough"],
-  ["MLH","Milngavie"],["MLL","Malling"],["MLS","Mollington"],
-  ["MMO","Morpeth"],["MNC","Manchester Oxford Road"],
-  ["MNE","Manningtree"],["MNP","Manchester Airport"],
-  ["MOR","Moreton (Dorset)"],["MOT","Motspur Park"],
-  ["MPL","Meopham"],["MRB","Murthly"],["MRR","Mitre Road"],
-  ["MSN","Marston Green"],["MSW","Mousehole"],["MTC","Mitcheldean Road"],
-  ["MTG","Montague"],["MTN","Merton Park"],["MYB","London Marylebone"],
-  ["NCL","Newcastle"],["NEI","Neils Bridge"],["NEL","New Eltham"],
-  ["NEM","New Malden"],["NEP","Newport (South Wales)"],
-  ["NET","Netherfield"],["NEW","Newark Castle"],["NFK","Norwich"],
-  ["NHE","New Haven"],["NIT","Niton"],["NKG","New Kew Gardens"],
-  ["NLN","New Lane"],["NLT","Nailsea & Backwell"],
-  ["NMP","Northampton"],["NNT","Nuneaton"],["NOA","North Acton"],
-  ["NOR","Norwich"],["NOT","Nottingham"],["NRB","Narberth"],
-  ["NRW","Norwich"],["NSB","Norbiton"],["NSG","Norbury"],
-  ["NST","Neston"],["NTB","North Berwick"],["NTH","Northwich"],
-  ["NTN","Newton-le-Willows"],["NUD","Nundah"],
-  ["NWE","Newport (Essex)"],["NWP","Newport"],["NWT","New Cross Gate"],
-  ["NXG","New Cross Gate"],["NYM","Nantymoel"],
-  ["OKL","Oakleigh Park"],["OKY","Oakley"],["ORE","Ore"],
-  ["ORP","Orpington"],["OXF","Oxford"],
-  ["PAD","London Paddington"],["PAK","Parkgate"],
-  ["PBO","Peterborough"],["PDW","Paddock Wood"],
-  ["PET","Peterborough"],["PHG","Porthkerry"],
-  ["PKG","Parkway (Bristol)"],["PKS","Polkemmet"],
-  ["PLD","Plymstock"],["PLC","Plymouth"],["PLU","Plumstead"],
-  ["PMH","Portsmouth & Southsea"],["PMP","Portsmouth Harbour"],
-  ["PNE","Pinhoe"],["PNL","Peñarlag"],["PNR","Penrith"],
-  ["PNS","Penistone"],["PNW","Penwortham"],
-  ["POK","Pokesdown"],["POO","Poole"],["POT","Potters Bar"],
-  ["PPL","Papplewick"],["PPM","Papplethorpe"],
-  ["PRL","Penarth"],["PRS","Prestonpans"],["PRT","Preston"],
-  ["PUL","Pulborough"],["PYC","Paignton"],["PYG","Paignton"],
-  ["QBR","Queen's Road (Peckham)"],["QPK","Queens Park (Glasgow)"],
-  ["QPW","Queens Park (London)"],["QRP","Quarry Road"],
-  ["RAI","Rainham (Essex)"],["RAN","Randalstown"],["RAU","Rawcliffe"],
-  ["RDB","Redbridge"],["RDD","Redditch"],["RDE","Redhill"],
-  ["RDG","Reading"],["REI","Reigate"],["RGT","Reigate"],
-  ["RHD","Redhill"],["RIC","Richmond"],["RIG","Rigg"],
-  ["ROE","Roe Green"],["ROM","Romsey"],["ROY","Roy Bridge"],
-  ["RRB","Redbridge"],["RSG","Ramsgate"],["RUG","Rugby"],
-  ["RYD","Ryde"],["RYE","Rye"],
-  ["SAL","Salisbury"],["SAW","Sawbridgeworth"],["SBY","Shrewsbury"],
-  ["SCG","Scarborough"],["SCN","Sherborne"],["SDG","Sandgate"],
-  ["SDS","Sands"],["SEA","Seaham"],["SED","Sedgefield"],
-  ["SEF","Sefton Park"],["SEN","Sennen"],["SEV","Sevenoaks"],
-  ["SEW","Sevenoaks"],["SFD","Sheffield"],["SGL","Shoreham-by-Sea"],
-  ["SGN","Shepperton"],["SHF","Sheffield"],["SHL","Southall"],
-  ["SHN","Shoreham (Kent)"],["SHO","Shoeburyness"],
-  ["SHP","Shepreth"],["SHR","Shrewsbury"],["SHS","Shirley"],
-  ["SHW","Southwick"],["SIL","Sileby"],["SIT","Sittingbourne"],
-  ["SKG","Stockport"],["SKI","Skipton"],["SKN","Stoke-on-Trent"],
-  ["SKW","Skegness"],["SLA","Slade Green"],["SLO","Slough"],
-  ["SMC","St Margarets (Herts)"],["SML","Smallheath"],
-  ["SMR","Stamford"],["SMT","Seaton (Devon)"],["SNA","Snaith"],
-  ["SNF","Sandford & Banwell"],["SNN","Sannon"],["SNO","Snodland"],
-  ["SNR","Stainer"],["SOA","Southend Airport"],["SOB","Soberton"],
-  ["SOC","Southampton Central"],["SOF","Southend-on-Sea"],
-  ["SOL","Solihull"],["SON","Sonning"],["SOU","Southampton"],
-  ["SOV","Southampton Airport Pkwy"],["SPC","St Pancras International"],
-  ["SPG","Staplehurst"],["SPT","Stockport"],["SRH","Streatham"],
-  ["SRS","Streatham Common"],["SRW","Streatham Hill"],
-  ["SSC","Slade Green"],["SSS","Saltash"],["STA","Staines"],
-  ["STG","Stirling"],["STH","Stratford (London)"],
-  ["STJ","St Johns (Kent)"],["STK","Stoke-on-Trent"],
-  ["STL","Strawberry Hill"],["STN","Stoneleigh"],
-  ["STP","London St Pancras Intl"],["STS","Stroud"],
-  ["STW","Stonebridge Park"],["SUI","Surbiton"],["SUN","Sunningdale"],
-  ["SUR","Surbiton"],["SUT","Sutton (Surrey)"],
-  ["SVB","Silverdale"],["SVG","Stevenage"],["SWI","Swindon"],
-  ["SWK","Stockwell"],["SWL","Sewell"],["SWM","Swanscombe"],
-  ["SWN","Swanley"],["SWR","Stour"],["SWT","Swanley"],
-  ["SYL","Syon Lane"],["SYS","Syston"],
-  ["TAD","Tadworth"],["TBW","Tonbridge"],["TDB","Todbridge"],
-  ["TDD","Teddington"],["TDU","Templecombe"],
-  ["TEA","Teignmouth"],["TED","Teddington"],
-  ["TET","Thetford"],["THS","Thames Ditton"],
-  ["TIP","Tipton"],["TIS","Tisbury"],["TLH","Tallington"],
-  ["TMB","Tamworth"],["TMP","Templecombe"],["TMS","Tameside"],
-  ["TNB","Tonbridge"],["TND","Tyndrum Lower"],
-  ["TNN","Taunton"],["TON","Tonbridge"],["TPB","Topsham"],
-  ["TRE","Trentham"],["TRL","Trowbridge"],["TRN","Tring"],
-  ["TRO","Trowell"],["TRS","Treherbert"],["TRU","Truro"],
-  ["TSN","Tiverton Parkway"],["TTC","Tattenham Corner"],
-  ["TTE","Tottington"],["TTF","Totton"],["TTH","Tottenham Hale"],
-  ["TTN","Totten"],["TWI","Twickenham"],["TWW","Thatcham"],
-  ["URM","Urmston"],
-  ["VIC","London Victoria"],["VIR","Virginia Water"],["VXH","Vauxhall"],
-  ["WAL","Walton-on-Thames"],["WAT","London Waterloo"],
-  ["WBQ","West Byfleet"],["WBY","West Byfleet"],
-  ["WCB","Westcliff"],["WCK","Wick"],["WCL","Waltham Cross"],
-  ["WCR","Worcester Park"],["WCX","Worcester"],
-  ["WDB","Windermere"],["WDD","Woodside"],["WDE","Woodmansterne"],
-  ["WDN","Widdrington"],["WEH","Weymouth"],
-  ["WEL","Wellingborough"],["WEM","Wembley Central"],
-  ["WEY","Weybridge"],["WFH","Welford"],["WFJ","Welford & Kilworth"],
-  ["WGC","Welwyn Garden City"],["WHI","Whitchurch (Hants)"],
-  ["WHL","Whalley"],["WHM","Wareham"],
-  ["WIM","Wimbledon"],["WIN","Winchester"],["WIT","Witley"],
-  ["WKF","Wakefield Westgate"],["WKG","Woking"],
-  ["WLD","Willsden"],["WLF","Willsden Green"],
-  ["WLL","Wallasey"],["WLN","Wallington"],["WLO","Waterloo"],
-  ["WLT","Walthamstow Central"],["WLW","Walthamstow Queens Road"],
-  ["WMB","Wembley Stadium"],["WMD","Wimbledon"],["WMG","Wemyss Bay"],
-  ["WML","Watermills"],["WMS","Wylam"],["WMT","Westbury"],
-  ["WNA","Wigan North Western"],["WNG","Wigan Wallgate"],
-  ["WNH","Wrington"],["WNW","Winnersh"],["WOK","Woking"],
-  ["WOL","Wolverhampton"],["WOO","Wool"],["WOR","Worcester Shrub Hill"],
-  ["WPL","West Byfleet"],["WRP","Worplesdon"],
-  ["WSR","Worcester"],["WST","Westbury"],
-  ["WTB","Whitstable"],["WTH","Worthing"],["WTO","Walton-on-Thames"],
-  ["WTT","Wotton"],["WWH","Whitehaven"],["WYB","Weybridge"],
-  ["YAL","Yalding"],["YEO","Yeovil Junction"],["YEV","Yeovil Pen Mill"],
-  ["YNW","Ynysybwl"],["YOK","Yoker"],["YRK","York"],["YRM","Yarmouth"],
-  ["YVJ","Yeovil Junction"],
-];
+import { UK_STATIONS } from "./stations.js";
+
+// Ignores case and punctuation, so "walton on thames" finds Walton-on-Thames.
+const searchKey = (text) =>
+  text
+    .toUpperCase()
+    .replace(/&/g, " AND ")
+    .replace(/['’.]/g, "")
+    .replace(/[^A-Z0-9]+/g, " ")
+    .trim();
+
+const STATION_INDEX = UK_STATIONS.map(([crs, name]) => {
+  const key = searchKey(name);
+  // Also without "London", so "waterloo" finds London Waterloo before Waterloo (Merseyside).
+  return { crs, name, keys: [key, key.replace(/^LONDON /, "")] };
+});
+
+/** Stations matching a typed name or CRS code, best match first. */
+function findStations(typed) {
+  const q = searchKey(typed);
+  if (q.length < 2) return [];
+  const rank = ({ crs, keys }) => {
+    if (crs === q || keys.includes(q)) return 0;
+    if (keys.some((key) => key.startsWith(q))) return 1;
+    if (keys[0].includes(` ${q}`)) return 2;
+    return keys[0].includes(q) ? 3 : 4;
+  };
+  return STATION_INDEX.map((station) => [rank(station), station])
+    .filter(([r]) => r < 4)
+    .sort(([a], [b]) => a - b)
+    .map(([, station]) => station);
+}
 
 class TrainTrackerPanel extends HTMLElement {
   constructor() {
@@ -277,10 +57,10 @@ class TrainTrackerPanel extends HTMLElement {
     this._pollTimer = null;
     // Live Trains tab state
     this._liveMode = false;
-    this._liveFrom = "";
-    this._liveTo = "";
+    this._liveText = { from: "", to: "" };
+    this._liveTyping = null; // "from" or "to" while its suggestions are showing
+    this._liveRequest = null; // the search in progress, if any
     this._liveResults = null;
-    this._liveLoading = false;
     this._liveError = null;
   }
 
@@ -296,16 +76,6 @@ class TrainTrackerPanel extends HTMLElement {
   set narrow(value) {
     this._narrow = Boolean(value);
     this._render();
-  }
-
-  connectedCallback() {
-    // Belt-and-suspenders: stop keyboard events escaping shadow DOM while an lt-input is focused,
-    // catching any HA global shortcut listeners that run before our per-element handlers.
-    this.addEventListener("keydown", (e) => {
-      if (this.shadowRoot?.activeElement?.classList.contains("lt-input")) {
-        e.stopPropagation();
-      }
-    }, { capture: true });
   }
 
   disconnectedCallback() {
@@ -883,141 +653,141 @@ class TrainTrackerPanel extends HTMLElement {
     `;
   }
 
-  async _searchLiveTrains(fromCrs, toCrs) {
-    if (!fromCrs) return;
-    this._liveLoading = true;
-    this._liveError = null;
+  async _searchLiveTrains() {
+    const [from] = findStations(this._liveText.from);
+    const [to] = findStations(this._liveText.to);
+    this._liveTyping = null;
+    this._liveRequest = null;
     this._liveResults = null;
-    this._render();
-    try {
-      const msg = { type: "train_tracker/live_departures", from_crs: fromCrs };
-      if (toCrs) msg.to_crs = toCrs;
-      const result = await this._hass.callWS(msg);
-      this._liveResults = result;
-    } catch (err) {
-      this._liveError = err?.message || "Failed to fetch departures.";
-    } finally {
-      this._liveLoading = false;
+    this._liveError = null;
+
+    const unmatched = (from ? (to ? "" : this._liveText.to) : this._liveText.from).trim();
+    if (!from || unmatched) {
+      this._liveError = unmatched
+        ? `No station matches "${unmatched}".`
+        : "Enter a station to search from.";
       this._render();
+      return;
     }
+
+    this._liveText = { from: from.name, to: to?.name ?? "" };
+    const request = { type: "train_tracker/live_departures", from_crs: from.crs };
+    if (to) request.to_crs = to.crs;
+    this._liveRequest = request;
+    // On a phone, close the keyboard so it doesn't cover the results.
+    if (matchMedia("(pointer: coarse)").matches) this.shadowRoot.activeElement?.blur();
+    this._render();
+
+    let results = null;
+    let error = null;
+    try {
+      const { services } = await this._hass.callWS(request);
+      results = { from, to, services };
+    } catch (err) {
+      error = err?.message || "Unable to load departures.";
+    }
+    if (this._liveRequest !== request) return; // a newer search has replaced this one
+    this._liveRequest = null;
+    this._liveResults = results;
+    this._liveError = error;
+    this._render();
+  }
+
+  _liveSuggestions(field) {
+    if (this._liveTyping !== field) return "";
+    return findStations(this._liveText[field])
+      .slice(0, 8)
+      .map(
+        ({ crs, name }) =>
+          `<button type="button" class="lt-suggest-item" data-name="${this._escape(name)}">
+            ${this._escape(name)} <span class="lt-crs">${crs}</span>
+          </button>`
+      )
+      .join("");
   }
 
   _renderLiveTrains() {
-    const stationMatch = (q) => {
-      const u = q.trim().toUpperCase();
-      if (!u) return [];
-      // Exact CRS match first
-      const exact = LIVE_STATIONS.filter(([crs]) => crs === u);
-      if (exact.length) return exact;
-      // Name / partial CRS match
-      return LIVE_STATIONS.filter(
-        ([crs, name]) => crs.startsWith(u) || name.toUpperCase().includes(u)
-      ).slice(0, 8);
-    };
-
-    const fromSuggestions = this._liveFrom.length >= 2 ? stationMatch(this._liveFrom) : [];
-    const toSuggestions   = this._liveTo.length >= 2   ? stationMatch(this._liveTo)   : [];
-
-    const suggestList = (id, items) =>
-      `<ul class="lt-suggest" id="${id}" ${items.length ? "" : "hidden"}>${items
-        .map(([crs, name]) => `<li class="lt-suggest-item" data-crs="${crs}" data-list="${id}">${name} <span class="lt-crs">${crs}</span></li>`)
-        .join("")}</ul>`;
-
-    const servicesHtml = this._liveResults
-      ? this._renderLiveResults(this._liveResults)
-      : "";
+    const renderField = (field, label, placeholder) => `
+      <div class="lt-field">
+        <label class="lt-label" for="lt-${field}">${label}</label>
+        <input
+          class="lt-input"
+          id="lt-${field}"
+          data-field="${field}"
+          value="${this._escape(this._liveText[field])}"
+          placeholder="${placeholder}"
+          autocomplete="off"
+          spellcheck="false"
+          enterkeyhint="search"
+        />
+        <div class="lt-suggest">${this._liveSuggestions(field)}</div>
+      </div>
+    `;
 
     return `
       <section class="card lt-card">
         <h3 class="lt-heading">Live Departures</h3>
-        <div class="lt-form">
+        <form class="lt-form" id="lt-form">
           <div class="lt-field-wrap">
-            <div class="lt-field">
-              <label class="lt-label">From</label>
-              <input
-                class="lt-input"
-                id="lt-from"
-                type="text"
-                placeholder="Station name or CRS (e.g. WYB)"
-                value="${this._escape(this._liveFrom)}"
-                autocomplete="off"
-              />
-              ${suggestList("lt-from-list", fromSuggestions)}
-            </div>
-            <div class="lt-field">
-              <label class="lt-label">To <span class="lt-optional">(optional)</span></label>
-              <input
-                class="lt-input"
-                id="lt-to"
-                type="text"
-                placeholder="Filter by destination"
-                value="${this._escape(this._liveTo)}"
-                autocomplete="off"
-              />
-              ${suggestList("lt-to-list", toSuggestions)}
-            </div>
+            ${renderField("from", "From", "Station name or CRS (e.g. WYB)")}
+            ${renderField(
+              "to",
+              `To <span class="lt-optional">(optional)</span>`,
+              "Filter by destination"
+            )}
           </div>
-          <button class="btn btn-primary lt-search-btn" id="lt-search" ${this._liveLoading ? "disabled" : ""}>
-            ${this._liveLoading ? "Searching…" : "Search"}
+          <button class="btn btn-primary lt-search-btn">
+            ${this._liveRequest ? "Searching…" : "Search"}
           </button>
-        </div>
-        ${this._liveError ? `<div class="alert-banner alert-danger">${this._escape(this._liveError)}</div>` : ""}
-        ${servicesHtml}
+        </form>
+        ${
+          this._liveError
+            ? `<div class="alert-banner alert-danger lt-error">${this._escape(this._liveError)}</div>`
+            : ""
+        }
+        ${this._liveResults ? this._renderLiveResults(this._liveResults) : ""}
       </section>
     `;
   }
 
-  _renderLiveResults(data) {
-    const services = data.services || [];
-    const fromCrs = data.from_crs || "";
-    const toCrs = data.to_crs || "";
-
-    const title = toCrs
-      ? `${fromCrs} → ${toCrs}`
-      : `Departures from ${fromCrs}`;
-
+  _renderLiveResults({ from, to, services }) {
     if (!services.length) {
-      return `<p class="empty">No departures found.</p>`;
+      return `<p class="empty">No trains found in the next two hours.</p>`;
     }
 
-    const rows = services.map((svc) => {
-      const isCancelled = svc.is_cancelled || svc.status === "Cancelled";
-      const statusClass = isCancelled
-        ? "status-danger"
-        : svc.status === "On time"
-        ? "status-ok"
-        : "status-warn";
+    const rows = services
+      .map((svc) => {
+        const statusClass = svc.is_cancelled
+          ? "status-bad"
+          : svc.status_text === "On time"
+          ? "status-ok"
+          : "status-warn";
+        const stops = svc.calling_points
+          .slice(1) // the first is the station searched from
+          .map((cp) => {
+            const time = cp.is_cancelled ? "cancelled" : cp.effective_time ?? "";
+            return this._escape(`${cp.location_name} ${time}`);
+          })
+          .join(" · ");
+        const reason = svc.cancel_reason || svc.delay_reason;
 
-      const platform = svc.platform ? `<span class="lt-platform">Plat ${this._escape(svc.platform)}</span>` : "";
-      const coaches = svc.coaches ? `<span class="lt-coaches">${svc.coaches} coaches</span>` : "";
-
-      const cps = (svc.calling_points || []).slice(1); // skip origin
-      const cpStr = cps.length
-        ? cps.map((cp) => {
-            const t = cp.etd && cp.etd !== "On time" ? cp.etd : cp.std;
-            return `${this._escape(cp.name)}${t ? " " + t : ""}`;
-          }).join(" · ")
-        : "";
-
-      const reason = svc.delay_reason || svc.cancel_reason
-        ? `<div class="lt-reason">${this._escape(svc.delay_reason || svc.cancel_reason)}</div>`
-        : "";
-
-      return `
-        <div class="lt-row ${isCancelled ? "lt-cancelled" : ""}">
-          <div class="lt-row-head">
-            <span class="lt-time">${this._escape(svc.std || "")}</span>
-            <span class="lt-dest">${this._escape(svc.destination)}</span>
-            <span class="lt-status ${statusClass}">${this._escape(svc.status)}</span>
-            ${platform}
-            ${coaches}
+        return `
+          <div class="lt-row ${svc.is_cancelled ? "lt-cancelled" : ""}">
+            <div class="lt-row-head">
+              <span class="lt-time">${this._escape(svc.std)}</span>
+              <span class="lt-dest">${this._escape(svc.destination_name)}</span>
+              <span class="lt-status ${statusClass}">${this._escape(svc.status_text)}</span>
+              ${svc.platform ? `<span class="lt-platform">Plat ${this._escape(svc.platform)}</span>` : ""}
+              ${svc.coaches ? `<span class="lt-coaches">${this._escape(svc.coaches)} coaches</span>` : ""}
+            </div>
+            ${svc.is_cancelled ? "" : `<div class="lt-cps">${stops}</div>`}
+            ${reason ? `<div class="lt-reason">${this._escape(reason)}</div>` : ""}
           </div>
-          ${cpStr ? `<div class="lt-cps">${cpStr}</div>` : ""}
-          ${reason}
-        </div>
-      `;
-    }).join("");
+        `;
+      })
+      .join("");
 
+    const title = to ? `${from.name} → ${to.name}` : `Departures from ${from.name}`;
     return `
       <div class="lt-results">
         <div class="lt-results-title">${this._escape(title)}</div>
@@ -1291,6 +1061,15 @@ class TrainTrackerPanel extends HTMLElement {
   }
 
   _render() {
+    // Rebuilding the panel destroys the focused input. Unless focus is put back, the next letter
+    // typed goes to Home Assistant's shortcuts instead ("a" opens Assist).
+    const {
+      id: focusedId,
+      value: focusedValue,
+      selectionStart,
+      selectionEnd,
+    } = this.shadowRoot.activeElement ?? {};
+
     const cfg = this._state?.config || {};
     const journey = this._state?.journey || null;
     const rec =
@@ -1337,6 +1116,7 @@ class TrainTrackerPanel extends HTMLElement {
           flex-direction: column;
           gap: 14px;
         }
+        .tabs[hidden] { display: none; }
         .tabs {
           display: grid;
           grid-template-columns: 1fr 1fr;
@@ -1665,6 +1445,7 @@ class TrainTrackerPanel extends HTMLElement {
         }
         .lt-search-btn { align-self: flex-end; white-space: nowrap; }
         .lt-suggest {
+          display: none;
           position: absolute;
           top: 100%;
           left: 0; right: 0;
@@ -1673,22 +1454,28 @@ class TrainTrackerPanel extends HTMLElement {
           border: 1px solid var(--divider-color, rgba(255,255,255,0.18));
           border-radius: 8px;
           margin-top: 2px;
-          list-style: none;
           padding: 4px 0;
-          max-height: 220px;
-          overflow-y: auto;
+          box-shadow: 0 6px 18px rgba(0,0,0,0.4);
         }
+        .lt-field:focus-within .lt-suggest:not(:empty) { display: block; }
         .lt-suggest-item {
-          padding: 7px 12px;
-          cursor: pointer;
-          font-size: 0.88rem;
           display: flex;
           justify-content: space-between;
           gap: 8px;
+          width: 100%;
+          padding: 9px 12px;
+          border: none;
+          background: none;
+          color: inherit;
+          font: inherit;
+          font-size: 0.88rem;
+          text-align: left;
+          cursor: pointer;
         }
-        .lt-suggest-item:hover { background: rgba(255,255,255,0.08); }
+        .lt-suggest-item:hover,
+        .lt-suggest-item:focus-visible { background: var(--secondary-background-color, rgba(255,255,255,0.08)); }
         .lt-crs { font-family: monospace; font-size: 0.78rem; color: var(--secondary-text-color, #aaa); }
-        .lt-results { margin-top: 14px; }
+        .lt-error, .lt-results { margin-top: 14px; }
         .lt-results-title { font-size: 0.82rem; color: var(--secondary-text-color, #aaa); margin-bottom: 8px; font-weight: 600; }
         .lt-row {
           display: flex;
@@ -1855,7 +1642,7 @@ class TrainTrackerPanel extends HTMLElement {
 
         ${this._renderActiveJourney(journey)}
 
-        <div class="tabs">
+        <div class="tabs" ${this._liveMode ? "hidden" : ""}>
           <button
             class="tab-btn ${this._direction === "outbound" ? "active" : ""}"
             data-direction="outbound"
@@ -1971,104 +1758,54 @@ class TrainTrackerPanel extends HTMLElement {
 
     this._wireDelayRepay();
     this._wireLiveTrains();
+
+    const focused = focusedId && this.shadowRoot.getElementById(focusedId);
+    if (focused) {
+      focused.focus({ preventScroll: true });
+      if (selectionStart != null && focused.value === focusedValue) {
+        focused.setSelectionRange(selectionStart, selectionEnd);
+      }
+    }
   }
 
   _wireLiveTrains() {
-    if (!this._liveMode) return;
+    const form = this.shadowRoot.getElementById("lt-form");
+    if (!form) return;
 
-    const fromInput = this.shadowRoot.querySelector("#lt-from");
-    const toInput   = this.shadowRoot.querySelector("#lt-to");
-    const searchBtn = this.shadowRoot.querySelector("#lt-search");
+    form.addEventListener("submit", (ev) => {
+      ev.preventDefault();
+      this._searchLiveTrains();
+    });
 
-    if (fromInput) {
-      fromInput.addEventListener("input", () => {
-        this._liveFrom = fromInput.value;
-        this._updateLiveSuggestions();
-      });
-    }
-    if (toInput) {
-      toInput.addEventListener("input", () => {
-        this._liveTo = toInput.value;
-        this._updateLiveSuggestions();
-      });
-    }
-    if (searchBtn) {
-      searchBtn.addEventListener("click", () => {
-        const from = this._resolveCrs(this._liveFrom);
-        const to   = this._resolveCrs(this._liveTo);
-        if (from) this._searchLiveTrains(from, to || null);
-      });
-    }
+    form.querySelectorAll(".lt-field").forEach((fieldEl) => {
+      const input = fieldEl.querySelector("input");
+      const list = fieldEl.querySelector(".lt-suggest");
+      const { field } = input.dataset;
 
-    // Block HA global shortcuts (Assist etc.) and handle Enter
-    [fromInput, toInput].forEach((el) => {
-      if (!el) return;
-      el.addEventListener("keydown", (e) => {
-        e.stopPropagation();
-        if (e.key === "Enter") {
-          const from = this._resolveCrs(this._liveFrom);
-          const to   = this._resolveCrs(this._liveTo);
-          if (from) this._searchLiveTrains(from, to || null);
+      input.addEventListener("focus", () => {
+        // Typing over a chosen station replaces it.
+        if (this._liveTyping !== field) input.select();
+      });
+      input.addEventListener("input", () => {
+        this._liveText[field] = input.value;
+        this._liveTyping = field;
+        list.innerHTML = this._liveSuggestions(field);
+      });
+
+      // The list only shows while the input has focus, so don't let a click take focus away.
+      list.addEventListener("mousedown", (ev) => ev.preventDefault());
+      list.addEventListener("click", (ev) => {
+        const item = ev.target.closest("[data-name]");
+        if (!item) return;
+        this._liveText[field] = item.dataset.name;
+        this._liveTyping = null;
+        if (this._liveText.from.trim()) {
+          this._searchLiveTrains();
+        } else {
+          this._render();
         }
       });
     });
-  }
-
-  _updateLiveSuggestions() {
-    const stationMatch = (q) => {
-      const u = q.trim().toUpperCase();
-      if (!u) return [];
-      const exact = LIVE_STATIONS.filter(([crs]) => crs === u);
-      if (exact.length) return exact;
-      return LIVE_STATIONS.filter(
-        ([crs, name]) => crs.startsWith(u) || name.toUpperCase().includes(u)
-      ).slice(0, 8);
-    };
-
-    const renderItems = (id, items) => {
-      const ul = this.shadowRoot.querySelector(`#${id}`);
-      if (!ul) return;
-      ul.innerHTML = items
-        .map(([crs, name]) => `<li class="lt-suggest-item" data-crs="${crs}" data-list="${id}">${name} <span class="lt-crs">${crs}</span></li>`)
-        .join("");
-      ul.hidden = items.length === 0;
-      // Re-wire clicks on new items
-      ul.querySelectorAll(".lt-suggest-item").forEach((li) => {
-        li.addEventListener("click", () => {
-          const crs  = li.getAttribute("data-crs");
-          const list = li.getAttribute("data-list");
-          if (list === "lt-from-list") {
-            this._liveFrom = crs;
-            const inp = this.shadowRoot.querySelector("#lt-from");
-            if (inp) inp.value = crs;
-          } else {
-            this._liveTo = crs;
-            const inp = this.shadowRoot.querySelector("#lt-to");
-            if (inp) inp.value = crs;
-          }
-          ul.hidden = true;
-          ul.innerHTML = "";
-          if (this._liveFrom.length >= 2) {
-            const from = this._resolveCrs(this._liveFrom);
-            const to   = this._resolveCrs(this._liveTo);
-            if (from) this._searchLiveTrains(from, to || null);
-          }
-        });
-      });
-    };
-
-    renderItems("lt-from-list", this._liveFrom.length >= 2 ? stationMatch(this._liveFrom) : []);
-    renderItems("lt-to-list",   this._liveTo.length   >= 2 ? stationMatch(this._liveTo)   : []);
-  }
-
-  _resolveCrs(val) {
-    const v = val.trim().toUpperCase();
-    if (!v) return null;
-    // If it looks like a valid 3-letter CRS, use directly
-    if (/^[A-Z]{2,4}$/.test(v)) return v;
-    // Otherwise try to match the first station name hit
-    const hit = LIVE_STATIONS.find(([, name]) => name.toUpperCase().includes(v));
-    return hit ? hit[0] : v.slice(0, 3) || null;
   }
 
   _updateDelayRepaySection() {
@@ -2113,6 +1850,10 @@ class TrainTrackerPanel extends HTMLElement {
   }
 }
 
-if (!customElements.get("train-tracker-panel")) {
-  customElements.define("train-tracker-panel", TrainTrackerPanel);
+// Home Assistant asks for the tag with the version in it (see __init__.py). The plain tag is for
+// installs updating from 0.5.14 or older, which keep asking for it until they restart.
+const version = new URL(import.meta.url).searchParams.get("v") ?? "0";
+for (const tag of ["train-tracker-panel", `train-tracker-panel-${version.replaceAll(".", "-")}`]) {
+  // A class can only be registered under one tag, hence the subclass.
+  if (!customElements.get(tag)) customElements.define(tag, class extends TrainTrackerPanel {});
 }

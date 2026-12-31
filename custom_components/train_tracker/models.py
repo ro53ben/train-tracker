@@ -175,6 +175,13 @@ class TrainService:
             "calling_points": [cp.to_dict() for cp in self.calling_points],
         }
 
+    def to_board_dict(self) -> dict[str, Any]:
+        """Serialize for a departure board: only the stops from board_crs onward."""
+        return {
+            **self.to_dict(),
+            "calling_points": [cp.to_dict() for cp in self.calling_points_from_board()],
+        }
+
     @classmethod
     def from_dict(cls, data: dict[str, Any]) -> TrainService:
         raw_coaches = data.get("coaches")

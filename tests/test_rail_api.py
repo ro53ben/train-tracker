@@ -2,9 +2,16 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import re
+from datetime import datetime, timedelta
+from pathlib import Path
+from typing import Any
 
+import pytest
+
+from custom_components.train_tracker import rail_api
 from custom_components.train_tracker.rail_api import (
+    RailDataClient,
     find_staff_service_by_rid,
     parse_departure_board,
     parse_service_details,
@@ -219,6 +226,15 @@ def test_find_staff_service_by_rid_tracks_inflight_previous_locations_and_arriva
     assert svc.calling_point("SUR").has_passed is False
     assert svc.calling_point("WYB").has_passed is False
 
+    # The Live Trains board lists only the stops from the searched station onward
+    board = svc.to_board_dict()
+    assert board["destination_name"] == "Woking"
+    assert board["status_text"] == "On time"
+    assert [(cp["location_name"], cp["effective_time"]) for cp in board["calling_points"]] == [
+        ("Weybridge", "19:58"),
+        ("Woking", "20:08"),
+    ]
+
 
 def test_target_hhmm_to_ldbsvws_time_anchors_and_handles_midnight() -> None:
     now = datetime(2026, 12, 30, 21, 25)
@@ -289,5 +305,43 @@ def test_parse_service_details_staff_rid_extracts_board_platform_and_progress() 
     assert svc.calling_point("WYB").effective_time_str == "21:59"
 
 
+async def test_next_departures_fetches_second_page_when_arrivals_fill_the_first(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2026, 12, 31, 18, 20)
+    monkeypatch.setattr(rail_api, "_now_uk", lambda: now)
+
+    def row(kind: str, minute: int) -> dict[str, Any]:
+        at = (now + timedelta(minutes=minute)).isoformat()
+        return {"rid": f"{kind}{minute}", "std" if kind == "dep" else "sta": at}
+
+    # A terminus: every minute has one arrival and one departure, 10 rows to a page
+    timetable = [row(kind, minute) for minute in range(1, 60) for kind in ("arr", "dep")]
+    board_times: list[str] = []
+
+    async def fake_get_json(url: str, api_key: str, params: dict[str, Any]) -> dict[str, Any]:
+        board_times.append(url.rsplit("/", 1)[1])
+        start = datetime.strptime(board_times[-1], "%Y%m%dT%H%M%S").isoformat()
+        upcoming = [r for r in timetable if (r.get("std") or r["sta"]) >= start]
+        return {"trainServices": upcoming[: params["numRows"]]}
+
+    client = RailDataClient(session=None, departures_api_key="key")  # type: ignore[arg-type]
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+
+    services = await client.async_get_next_departures("WAT")
+
+    assert board_times == ["20261231T182000", "20261231T182500"]
+    assert [svc.service_id for svc in services] == [f"dep{minute}" for minute in range(1, 10)]
 
 
+def test_live_trains_station_list_has_real_unique_codes() -> None:
+    js = Path(rail_api.__file__).parent.joinpath("frontend", "stations.js")
+    pairs = re.findall(r'^  \["(.*?)", "(.*?)"\],$', js.read_text(encoding="utf-8"), flags=re.M)
+    stations = dict(pairs)
+
+    assert len(stations) == len(pairs) > 2500
+    assert len(set(stations.values())) == len(pairs)
+    assert all(re.fullmatch("[A-Z]{3}", crs) for crs in stations)
+    assert stations["WAT"] == "London Waterloo"
+    assert stations["WYB"] == "Weybridge"
+    assert stations["ASN"] == "Addlestone"

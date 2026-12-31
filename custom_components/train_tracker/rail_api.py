@@ -243,13 +243,13 @@ class RailDataClient:
         station = crs.upper()
 
         if self.is_staff_version:
-            now_uk = _now_uk().strftime("%Y%m%dT%H%M%S")
+            board_time = _now_uk() + timedelta(minutes=time_offset)
             endpoint = (
                 "GetArrDepBoardWithDetails"
                 if "arr" in self._departures_url.lower()
                 else "GetDepBoardWithDetails"
             )
-            url = f"{self._departures_url}/{endpoint}/{station}/{now_uk}"
+            url = f"{self._departures_url}/{endpoint}/{station}/{board_time:%Y%m%dT%H%M%S}"
             # LDBSVWS GetArrDepBoardWithDetails supports up to 10 rows per call
             params: dict[str, Any] = {
                 "numRows": min(num_rows, 10),
@@ -275,6 +275,23 @@ class RailDataClient:
 
         payload = await self._get_json(url, self._departures_key, params=params)
         return parse_departure_board(payload, board_crs=station)
+
+    async def async_get_next_departures(
+        self, crs: str, to_crs: str | None = None
+    ) -> list[TrainService]:
+        """Return the next trains from any station, for the Live Trains tab."""
+        services = await self.async_get_departures(crs, filter_crs=to_crs, num_rows=10)
+        # Each call returns at most 10 rows and arrivals count towards them, so a terminus like
+        # Waterloo gives only about five departures. If they're all soon, get the next page too.
+        if services and len(services) < 10:
+            offset = diff_minutes(f"{_now_uk():%H:%M}", services[-1].std)
+            if offset is not None and 0 < offset < 30:
+                later = await self.async_get_departures(
+                    crs, filter_crs=to_crs, num_rows=10, time_offset=offset
+                )
+                seen = {svc.service_id for svc in services}
+                services += [svc for svc in later if svc.service_id not in seen]
+        return services
 
     async def async_find_service_on_board(
         self,

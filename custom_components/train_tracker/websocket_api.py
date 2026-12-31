@@ -54,6 +54,7 @@ from .delay_repay import (
     async_load_delay_repay_log,
     async_mark_delay_repay_claimed,
 )
+from .rail_api import RailApiError
 
 
 def _get_coordinators(hass: HomeAssistant) -> dict[str, TrainTrackerCoordinator]:
@@ -547,7 +548,6 @@ async def ws_delay_repay_mark_claimed(
         vol.Required("type"): "train_tracker/live_departures",
         vol.Required("from_crs"): str,
         vol.Optional("to_crs"): str,
-        vol.Optional("num_rows"): vol.All(int, vol.Range(min=1, max=20)),
     }
 )
 @websocket_api.async_response
@@ -562,52 +562,15 @@ async def ws_live_departures(
         connection.send_error(msg["id"], "not_configured", "No Train Tracker entry configured")
         return
 
-    from_crs = msg["from_crs"].strip().upper()
-    to_crs = msg.get("to_crs", "").strip().upper() or None
-    num_rows = msg.get("num_rows", 10)
-
     try:
-        services = await coord.client.async_get_departures(
-            crs=from_crs,
-            filter_crs=to_crs,
-            num_rows=num_rows,
+        services = await coord.client.async_get_next_departures(
+            msg["from_crs"], msg.get("to_crs")
         )
-    except Exception as err:  # noqa: BLE001
+    except RailApiError as err:
         connection.send_error(msg["id"], "api_error", str(err))
         return
 
-    result = []
-    for svc in services:
-        cps = svc.calling_points_from_board()
-        result.append(
-            {
-                "service_id": svc.service_id,
-                "std": svc.std,
-                "etd": svc.etd,
-                "status": svc.status_text,
-                "platform": svc.platform,
-                "is_cancelled": svc.is_cancelled,
-                "operator": svc.operator,
-                "origin": svc.origin_name,
-                "destination": svc.destination_name,
-                "coaches": svc.coaches,
-                "delay_reason": svc.delay_reason,
-                "cancel_reason": svc.cancel_reason,
-                "calling_points": [
-                    {
-                        "crs": cp.crs,
-                        "name": cp.name,
-                        "std": cp.std,
-                        "etd": cp.etd,
-                        "sta": cp.sta,
-                        "eta": cp.eta,
-                    }
-                    for cp in cps
-                ],
-            }
-        )
-
     connection.send_result(
         msg["id"],
-        {"services": result, "from_crs": from_crs, "to_crs": to_crs},
+        {"services": [svc.to_board_dict() for svc in services]},
     )

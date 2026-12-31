@@ -84,7 +84,9 @@ async def _async_register_frontend(hass: HomeAssistant) -> None:
 
     await panel_custom.async_register_panel(
         hass,
-        webcomponent_name="train-tracker-panel",
+        # Browsers can't redefine a custom element, so with a fixed name any tab left open across
+        # an update would keep running the old panel until it was refreshed.
+        webcomponent_name=f"train-tracker-panel-{version.replace('.', '-')}",
         frontend_url_path=PANEL_URL_PATH,
         module_url=f"{PANEL_FRONTEND_URL}?v={version}",
         sidebar_title=PANEL_TITLE,
