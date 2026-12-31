@@ -2012,16 +2012,19 @@ class TrainTrackerPanel extends HTMLElement {
       });
     });
 
-    // Allow Enter key on inputs
+    // Block HA global shortcuts (Assist, search, etc.) while typing in live trains inputs
     [fromInput, toInput].forEach((el) => {
       if (!el) return;
       el.addEventListener("keydown", (e) => {
+        e.stopPropagation();
         if (e.key === "Enter") {
           const from = this._resolveCrs(this._liveFrom);
           const to   = this._resolveCrs(this._liveTo);
           if (from) this._searchLiveTrains(from, to || null);
         }
       });
+      el.addEventListener("keyup", (e) => e.stopPropagation());
+      el.addEventListener("keypress", (e) => e.stopPropagation());
     });
 
     // Restore focus after re-render (shadow DOM: use shadowRoot.activeElement)
