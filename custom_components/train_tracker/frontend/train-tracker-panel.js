@@ -139,7 +139,6 @@ class TrainTrackerPanel extends HTMLElement {
     if (!this._hass) return;
     try {
       const msg = { type: "train_tracker/delay_repay_log" };
-      if (this._selectedEntryId) msg.entry_id = this._selectedEntryId;
       const result = await this._hass.callWS(msg);
       this._delayRepayEntries = result?.entries || [];
       // Update only the delay repay section in-place to avoid a full re-render
