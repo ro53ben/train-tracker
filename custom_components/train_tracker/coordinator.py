@@ -187,6 +187,10 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
         self._unsub_listeners: list[CALLBACK_TYPE] = []
         self._delay_repay_logged = False
+        self._original_planned_departure: str | None = None
+        self._original_planned_arrival: str | None = None
+        self._original_origin_crs: str | None = None
+        self._original_route_label: str | None = None
 
         super().__init__(
             hass,
@@ -408,6 +412,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 and (now - self.engine.state.arrived_at) >= timedelta(minutes=20)
             ):
                 self.engine.reset()
+                self._clear_original_plan()
                 await self._async_persist_state()
 
             # Update active locked train if tracking
@@ -471,30 +476,34 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             if events:
                 await self.notifier.async_dispatch_all(events)
 
-            # Log delay repay on first arrival when ≥15 mins late
+            # Log delay repay on first arrival when ≥15 mins late vs original plan
             if (
                 self.engine.state.status == STATE_ARRIVED
                 and not self._delay_repay_logged
                 and self.engine.state.arrived_at is not None
             ):
                 self._delay_repay_logged = True
-                opt = self.engine.state.active_option
+                arrived_at = self.engine.state.arrived_at
+                actual_hhmm = arrived_at.strftime("%H:%M")
+                from .routing import diff_minutes as _diff_min
+                planned_arr = self._original_planned_arrival
+                delay_vs_plan = (
+                    max(0, _diff_min(planned_arr, actual_hhmm) or 0)
+                    if planned_arr
+                    else self.engine.state.delay_minutes
+                )
                 await async_add_delay_repay_entry(
                     self.hass,
                     commuter_name=self.commuter_name,
                     entry_id=self.entry.entry_id,
                     direction=self.engine.state.direction,
-                    origin_crs=(
-                        opt.leg1.board_crs or self.home_station
-                        if opt
-                        else self.home_station
-                    ),
+                    origin_crs=self._original_origin_crs or self.home_station,
                     destination_crs=self.engine.state.destination_crs,
-                    route_label=opt.route_label if opt else "Direct",
-                    planned_departure=opt.leg1.std if opt else None,
-                    planned_arrival=opt.destination_arrival if opt else None,
-                    actual_arrival_dt=self.engine.state.arrived_at,
-                    delay_minutes=self.engine.state.delay_minutes,
+                    route_label=self._original_route_label or "Direct",
+                    planned_departure=self._original_planned_departure,
+                    planned_arrival=planned_arr,
+                    actual_arrival_dt=arrived_at,
+                    delay_minutes=delay_vs_plan,
                 )
 
             if self.engine.state.status != STATE_IDLE or events:
@@ -711,6 +720,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             return False
 
         self._delay_repay_logged = False
+        self._capture_original_plan(target)
         events = self.engine.lock_option(
             target,
             direction=direction,
@@ -728,6 +738,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         opts = self.engine.state.prompted_options
         if not (0 <= index < len(opts)):
             return False
+        self._capture_original_plan(opts[index])
         events = self.engine.lock_option(
             opts[index],
             direction=DIRECTION_HOMEBOUND,
@@ -746,9 +757,25 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         await self._async_persist_state()
         self.async_set_updated_data(self._build_snapshot())
 
+    def _capture_original_plan(self, opt: JourneyOption) -> None:
+        """Record the originally planned times on first lock only; ignore rebooks."""
+        if self._original_planned_arrival is not None:
+            return
+        self._original_planned_departure = opt.leg1.std
+        self._original_planned_arrival = opt.destination_arrival
+        self._original_origin_crs = opt.leg1.board_crs or self.home_station
+        self._original_route_label = opt.route_label
+
+    def _clear_original_plan(self) -> None:
+        self._original_planned_departure = None
+        self._original_planned_arrival = None
+        self._original_origin_crs = None
+        self._original_route_label = None
+
     async def async_cancel_journey(self) -> None:
         self.engine.reset()
         self._delay_repay_logged = False
+        self._clear_original_plan()
         self._adjust_poll_interval(dt_util.now())
         await self._async_persist_state()
         self.async_set_updated_data(self._build_snapshot())
