@@ -298,6 +298,16 @@ class TrainTrackerPanel extends HTMLElement {
     this._render();
   }
 
+  connectedCallback() {
+    // Belt-and-suspenders: stop keyboard events escaping shadow DOM while an lt-input is focused,
+    // catching any HA global shortcut listeners that run before our per-element handlers.
+    this.addEventListener("keydown", (e) => {
+      if (this.shadowRoot?.activeElement?.classList.contains("lt-input")) {
+        e.stopPropagation();
+      }
+    }, { capture: true });
+  }
+
   disconnectedCallback() {
     if (this._pollTimer) {
       clearInterval(this._pollTimer);
@@ -909,11 +919,9 @@ class TrainTrackerPanel extends HTMLElement {
     const toSuggestions   = this._liveTo.length >= 2   ? stationMatch(this._liveTo)   : [];
 
     const suggestList = (id, items) =>
-      items.length
-        ? `<ul class="lt-suggest" id="${id}">${items
-            .map(([crs, name]) => `<li class="lt-suggest-item" data-crs="${crs}" data-list="${id}">${name} <span class="lt-crs">${crs}</span></li>`)
-            .join("")}</ul>`
-        : "";
+      `<ul class="lt-suggest" id="${id}" ${items.length ? "" : "hidden"}>${items
+        .map(([crs, name]) => `<li class="lt-suggest-item" data-crs="${crs}" data-list="${id}">${name} <span class="lt-crs">${crs}</span></li>`)
+        .join("")}</ul>`;
 
     const servicesHtml = this._liveResults
       ? this._renderLiveResults(this._liveResults)
@@ -1975,13 +1983,13 @@ class TrainTrackerPanel extends HTMLElement {
     if (fromInput) {
       fromInput.addEventListener("input", () => {
         this._liveFrom = fromInput.value;
-        this._render();
+        this._updateLiveSuggestions();
       });
     }
     if (toInput) {
       toInput.addEventListener("input", () => {
         this._liveTo = toInput.value;
-        this._render();
+        this._updateLiveSuggestions();
       });
     }
     if (searchBtn) {
@@ -1992,27 +2000,7 @@ class TrainTrackerPanel extends HTMLElement {
       });
     }
 
-    // Suggestion item clicks
-    this.shadowRoot.querySelectorAll(".lt-suggest-item").forEach((li) => {
-      li.addEventListener("click", () => {
-        const crs  = li.getAttribute("data-crs");
-        const list = li.getAttribute("data-list");
-        if (list === "lt-from-list") {
-          this._liveFrom = crs;
-        } else {
-          this._liveTo = crs;
-        }
-        this._render();
-        // Auto-search if From is filled
-        if (this._liveFrom.length === 3) {
-          const from = this._resolveCrs(this._liveFrom);
-          const to   = this._resolveCrs(this._liveTo);
-          if (from) this._searchLiveTrains(from, to || null);
-        }
-      });
-    });
-
-    // Block HA global shortcuts (Assist, search, etc.) while typing in live trains inputs
+    // Block HA global shortcuts (Assist etc.) and handle Enter
     [fromInput, toInput].forEach((el) => {
       if (!el) return;
       el.addEventListener("keydown", (e) => {
@@ -2023,14 +2011,54 @@ class TrainTrackerPanel extends HTMLElement {
           if (from) this._searchLiveTrains(from, to || null);
         }
       });
-      el.addEventListener("keyup", (e) => e.stopPropagation());
-      el.addEventListener("keypress", (e) => e.stopPropagation());
     });
+  }
 
-    // Restore focus after re-render (shadow DOM: use shadowRoot.activeElement)
-    const focused = this.shadowRoot.activeElement;
-    if (focused?.id === "lt-from" && fromInput) fromInput.focus();
-    if (focused?.id === "lt-to"   && toInput)   toInput.focus();
+  _updateLiveSuggestions() {
+    const stationMatch = (q) => {
+      const u = q.trim().toUpperCase();
+      if (!u) return [];
+      const exact = LIVE_STATIONS.filter(([crs]) => crs === u);
+      if (exact.length) return exact;
+      return LIVE_STATIONS.filter(
+        ([crs, name]) => crs.startsWith(u) || name.toUpperCase().includes(u)
+      ).slice(0, 8);
+    };
+
+    const renderItems = (id, items) => {
+      const ul = this.shadowRoot.querySelector(`#${id}`);
+      if (!ul) return;
+      ul.innerHTML = items
+        .map(([crs, name]) => `<li class="lt-suggest-item" data-crs="${crs}" data-list="${id}">${name} <span class="lt-crs">${crs}</span></li>`)
+        .join("");
+      ul.hidden = items.length === 0;
+      // Re-wire clicks on new items
+      ul.querySelectorAll(".lt-suggest-item").forEach((li) => {
+        li.addEventListener("click", () => {
+          const crs  = li.getAttribute("data-crs");
+          const list = li.getAttribute("data-list");
+          if (list === "lt-from-list") {
+            this._liveFrom = crs;
+            const inp = this.shadowRoot.querySelector("#lt-from");
+            if (inp) inp.value = crs;
+          } else {
+            this._liveTo = crs;
+            const inp = this.shadowRoot.querySelector("#lt-to");
+            if (inp) inp.value = crs;
+          }
+          ul.hidden = true;
+          ul.innerHTML = "";
+          if (this._liveFrom.length >= 2) {
+            const from = this._resolveCrs(this._liveFrom);
+            const to   = this._resolveCrs(this._liveTo);
+            if (from) this._searchLiveTrains(from, to || null);
+          }
+        });
+      });
+    };
+
+    renderItems("lt-from-list", this._liveFrom.length >= 2 ? stationMatch(this._liveFrom) : []);
+    renderItems("lt-to-list",   this._liveTo.length   >= 2 ? stationMatch(this._liveTo)   : []);
   }
 
   _resolveCrs(val) {
