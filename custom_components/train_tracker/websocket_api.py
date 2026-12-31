@@ -114,6 +114,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_delay_repay_log)
     websocket_api.async_register_command(hass, ws_delay_repay_add)
     websocket_api.async_register_command(hass, ws_delay_repay_mark_claimed)
+    websocket_api.async_register_command(hass, ws_live_departures)
 
 
 @websocket_api.websocket_command(
@@ -539,3 +540,74 @@ async def ws_delay_repay_mark_claimed(
         claimed=bool(msg["claimed"]),
     )
     connection.send_result(msg["id"], {"entries": list(reversed(entries))})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/live_departures",
+        vol.Required("from_crs"): str,
+        vol.Optional("to_crs"): str,
+        vol.Optional("num_rows"): vol.All(int, vol.Range(min=1, max=20)),
+    }
+)
+@websocket_api.async_response
+async def ws_live_departures(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Fetch live departures for ad-hoc station lookup."""
+    coord = next(iter(_get_coordinators(hass).values()), None)
+    if coord is None:
+        connection.send_error(msg["id"], "not_configured", "No Train Tracker entry configured")
+        return
+
+    from_crs = msg["from_crs"].strip().upper()
+    to_crs = msg.get("to_crs", "").strip().upper() or None
+    num_rows = msg.get("num_rows", 10)
+
+    try:
+        services = await coord.client.async_get_departures(
+            crs=from_crs,
+            filter_crs=to_crs,
+            num_rows=num_rows,
+        )
+    except Exception as err:  # noqa: BLE001
+        connection.send_error(msg["id"], "api_error", str(err))
+        return
+
+    result = []
+    for svc in services:
+        cps = svc.calling_points_from_board()
+        result.append(
+            {
+                "service_id": svc.service_id,
+                "std": svc.std,
+                "etd": svc.etd,
+                "status": svc.status_text,
+                "platform": svc.platform,
+                "is_cancelled": svc.is_cancelled,
+                "operator": svc.operator,
+                "origin": svc.origin_name,
+                "destination": svc.destination_name,
+                "coaches": svc.coaches,
+                "delay_reason": svc.delay_reason,
+                "cancel_reason": svc.cancel_reason,
+                "calling_points": [
+                    {
+                        "crs": cp.crs,
+                        "name": cp.name,
+                        "std": cp.std,
+                        "etd": cp.etd,
+                        "sta": cp.sta,
+                        "eta": cp.eta,
+                    }
+                    for cp in cps
+                ],
+            }
+        )
+
+    connection.send_result(
+        msg["id"],
+        {"services": result, "from_crs": from_crs, "to_crs": to_crs},
+    )
