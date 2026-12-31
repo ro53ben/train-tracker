@@ -1,4 +1,4 @@
-"""Config flow and Options flow for Train Tracker (multi-user with shared API key)."""
+"""Config flow and Options flow for Train Tracker (multi-user with global API key store)."""
 
 from __future__ import annotations
 
@@ -12,12 +12,14 @@ from homeassistant.core import callback
 from homeassistant.helpers import selector
 from homeassistant.helpers.aiohttp_client import async_get_clientsession
 
+from .api_store import async_load_or_migrate_api_keys, async_save_shared_api_keys
 from .const import (
     CONF_APPROACH_RADIUS_M,
     CONF_COMMUTER_NAME,
     CONF_COMMUTER_NOTIFY_SERVICE,
     CONF_DELAY_ALERT_MIN,
     CONF_DEPARTURES_API_KEY,
+    CONF_DEPARTURES_URL,
     CONF_DOOR_CLOSE_SEC,
     CONF_EVENING_END_HOUR,
     CONF_EVENING_START_HOUR,
@@ -30,12 +32,14 @@ from .const import (
     CONF_PRIMARY_VIA,
     CONF_RESPONSE_TIMEOUT_MIN,
     CONF_SERVICE_DETAILS_API_KEY,
+    CONF_SERVICE_DETAILS_URL,
     CONF_SHORT_FORM_COACHES,
     CONF_TRACKER_ENTITY,
     CONF_WORK_STATION,
     DEFAULT_APPROACH_RADIUS_M,
     DEFAULT_COMMUTER_NAME,
     DEFAULT_DELAY_ALERT_MIN,
+    DEFAULT_DEPARTURES_URL,
     DEFAULT_DOOR_CLOSE_SEC,
     DEFAULT_EVENING_END_HOUR,
     DEFAULT_EVENING_START_HOUR,
@@ -46,11 +50,11 @@ from .const import (
     DEFAULT_MORNING_START_HOUR,
     DEFAULT_PRIMARY_VIA,
     DEFAULT_RESPONSE_TIMEOUT_MIN,
+    DEFAULT_SERVICE_DETAILS_URL,
     DEFAULT_SHORT_FORM_COACHES,
     DEFAULT_WORK_STATION,
     DOMAIN,
 )
-from .coordinator import resolve_shared_api_keys
 from .rail_api import RailApiAuthError, RailApiError, RailDataClient
 
 _LOGGER = logging.getLogger(__name__)
@@ -91,16 +95,18 @@ class TrainTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
         self,
         user_input: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
-        """Handle the initial setup step."""
+        """Handle adding a commuter (only prompts for API keys on first-ever setup)."""
         errors: dict[str, str] = {}
-        shared_dep_key, shared_svc_key, shared_dep_url, shared_svc_url = (
-            resolve_shared_api_keys(self.hass)
-        )
+        shared_keys = await async_load_or_migrate_api_keys(self.hass)
+        shared_dep_key = shared_keys.get(CONF_DEPARTURES_API_KEY, "")
+        shared_svc_key = shared_keys.get(CONF_SERVICE_DETAILS_API_KEY, "")
+        shared_dep_url = shared_keys.get(CONF_DEPARTURES_URL, DEFAULT_DEPARTURES_URL)
+        shared_svc_url = shared_keys.get(CONF_SERVICE_DETAILS_URL, DEFAULT_SERVICE_DETAILS_URL)
         has_shared_key = bool(shared_dep_key)
 
         if user_input is not None:
-            entered_dep_key = str(user_input.get(CONF_DEPARTURES_API_KEY) or "").strip()
-            entered_svc_key = str(user_input.get(CONF_SERVICE_DETAILS_API_KEY) or "").strip()
+            entered_dep_key = str(user_input.pop(CONF_DEPARTURES_API_KEY, "") or "").strip()
+            entered_svc_key = str(user_input.pop(CONF_SERVICE_DETAILS_API_KEY, "") or "").strip()
             effective_dep_key = entered_dep_key or shared_dep_key
             effective_svc_key = entered_svc_key or shared_svc_key
 
@@ -133,10 +139,13 @@ class TrainTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
                     _LOGGER.exception("Unexpected error validating Rail Data API")
                     errors["base"] = "unknown"
                 else:
-                    # Leave departures_api_key blank when reusing the shared key so
-                    # updating the primary entry's key automatically applies to all commuters.
-                    user_input[CONF_DEPARTURES_API_KEY] = entered_dep_key
-                    user_input[CONF_SERVICE_DETAILS_API_KEY] = entered_svc_key
+                    if entered_dep_key or entered_svc_key:
+                        await async_save_shared_api_keys(
+                            self.hass,
+                            departures_api_key=effective_dep_key,
+                            service_details_api_key=effective_svc_key,
+                        )
+
                     user_input[CONF_COMMUTER_NAME] = commuter_name
                     user_input[CONF_HOME_STATION] = home
                     user_input[CONF_WORK_STATION] = work
@@ -181,16 +190,8 @@ class TrainTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
             ): str,
         }
 
-        if has_shared_key:
-            fields[vol.Optional(CONF_DEPARTURES_API_KEY, default="")] = selector.TextSelector(
-                selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-            )
-            fields[vol.Optional(CONF_SERVICE_DETAILS_API_KEY, default="")] = (
-                selector.TextSelector(
-                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-                )
-            )
-        else:
+        # Only prompt for API keys on the very first install when none are stored yet
+        if not has_shared_key:
             fields[vol.Required(CONF_DEPARTURES_API_KEY)] = selector.TextSelector(
                 selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
             )
@@ -206,10 +207,10 @@ class TrainTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
             errors=errors,
             description_placeholders={
                 "api_key_note": (
-                    "An existing Rail Data API key was found — leave the API key fields blank "
-                    "to share it automatically."
+                    "Using your shared Rail Data Marketplace API credentials."
                     if has_shared_key
-                    else "Enter your Rail Data Marketplace Live Departure Board Consumer Key."
+                    else "Enter your Rail Data Marketplace API key(s) once — they will be stored "
+                    "globally and shared across all commuters."
                 )
             },
         )
@@ -222,7 +223,7 @@ class TrainTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
 
 
 class TrainTrackerOptionsFlow(OptionsFlow):
-    """Handle options for Train Tracker."""
+    """Per-user profile settings (without global API key clutter)."""
 
     def __init__(self, config_entry: ConfigEntry) -> None:
         self._entry = config_entry
@@ -231,29 +232,32 @@ class TrainTrackerOptionsFlow(OptionsFlow):
         self,
         user_input: dict[str, Any] | None = None,
     ) -> ConfigFlowResult:
-        """Manage commute tuning options."""
+        """Manage user commute profile and tuning options."""
         if user_input is not None:
             for key in (CONF_HOME_STATION, CONF_WORK_STATION, CONF_PRIMARY_VIA, CONF_FALLBACK_VIA):
                 if key in user_input and isinstance(user_input[key], str):
                     user_input[key] = user_input[key].strip().upper()
+            if CONF_COMMUTER_NAME in user_input:
+                user_input[CONF_COMMUTER_NAME] = str(user_input[CONF_COMMUTER_NAME]).strip()
+
+            cfg = {**self._entry.data, **self._entry.options, **user_input}
+            name = cfg.get(CONF_COMMUTER_NAME, DEFAULT_COMMUTER_NAME)
+            home = cfg.get(CONF_HOME_STATION, DEFAULT_HOME_STATION)
+            work = cfg.get(CONF_WORK_STATION, DEFAULT_WORK_STATION)
+            self.hass.config_entries.async_update_entry(
+                self._entry,
+                title=f"Train Tracker: {name} ({home} ↔ {work})",
+            )
             return self.async_create_entry(title="", data=user_input)
 
         cfg = {**self._entry.data, **self._entry.options}
 
         schema = vol.Schema(
             {
-                vol.Optional(
-                    CONF_DEPARTURES_API_KEY,
-                    default=cfg.get(CONF_DEPARTURES_API_KEY, ""),
-                ): selector.TextSelector(
-                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-                ),
-                vol.Optional(
-                    CONF_SERVICE_DETAILS_API_KEY,
-                    default=cfg.get(CONF_SERVICE_DETAILS_API_KEY, ""),
-                ): selector.TextSelector(
-                    selector.TextSelectorConfig(type=selector.TextSelectorType.PASSWORD)
-                ),
+                vol.Required(
+                    CONF_COMMUTER_NAME,
+                    default=cfg.get(CONF_COMMUTER_NAME, DEFAULT_COMMUTER_NAME),
+                ): str,
                 vol.Optional(
                     CONF_TRACKER_ENTITY,
                     default=cfg.get(CONF_TRACKER_ENTITY, ""),
@@ -272,6 +276,14 @@ class TrainTrackerOptionsFlow(OptionsFlow):
                 ): _notify_service_selector(
                     self.hass, str(cfg.get(CONF_PARTNER_NOTIFY_SERVICE) or "")
                 ),
+                vol.Required(
+                    CONF_HOME_STATION,
+                    default=cfg.get(CONF_HOME_STATION, DEFAULT_HOME_STATION),
+                ): str,
+                vol.Required(
+                    CONF_WORK_STATION,
+                    default=cfg.get(CONF_WORK_STATION, DEFAULT_WORK_STATION),
+                ): str,
                 vol.Optional(
                     CONF_PRIMARY_VIA,
                     default=cfg.get(CONF_PRIMARY_VIA, ""),

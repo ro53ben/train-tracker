@@ -28,11 +28,13 @@ async def async_setup_entry(hass: HomeAssistant, entry: ConfigEntry) -> bool:
     """Set up Train Tracker from a config entry."""
     from homeassistant.const import Platform
 
+    from .api_store import async_load_or_migrate_api_keys
     from .coordinator import TrainTrackerCoordinator
     from .websocket_api import async_register_websocket_api
 
     platforms = [Platform.SENSOR, Platform.BINARY_SENSOR, Platform.BUTTON]
     hass.data.setdefault(DOMAIN, {})
+    await async_load_or_migrate_api_keys(hass)
 
     coordinator = TrainTrackerCoordinator(hass, entry)
     await coordinator.async_restore_state()

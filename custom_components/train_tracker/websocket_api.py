@@ -8,7 +8,45 @@ import voluptuous as vol
 from homeassistant.components import websocket_api
 from homeassistant.core import HomeAssistant, callback
 
-from .const import DIRECTION_HOMEBOUND, DIRECTION_OUTBOUND, DOMAIN
+from .api_store import async_save_shared_api_keys, get_cached_api_keys
+from .const import (
+    CONF_APPROACH_RADIUS_M,
+    CONF_COMMUTER_NAME,
+    CONF_COMMUTER_NOTIFY_SERVICE,
+    CONF_DELAY_ALERT_MIN,
+    CONF_DEPARTURES_API_KEY,
+    CONF_DOOR_CLOSE_SEC,
+    CONF_EVENING_END_HOUR,
+    CONF_EVENING_START_HOUR,
+    CONF_FALLBACK_VIA,
+    CONF_HOME_STATION,
+    CONF_MIN_CHANGE_SEC,
+    CONF_MORNING_END_HOUR,
+    CONF_MORNING_START_HOUR,
+    CONF_PARTNER_NOTIFY_SERVICE,
+    CONF_PRIMARY_VIA,
+    CONF_RESPONSE_TIMEOUT_MIN,
+    CONF_SERVICE_DETAILS_API_KEY,
+    CONF_SHORT_FORM_COACHES,
+    CONF_TRACKER_ENTITY,
+    CONF_WORK_STATION,
+    DEFAULT_APPROACH_RADIUS_M,
+    DEFAULT_COMMUTER_NAME,
+    DEFAULT_DELAY_ALERT_MIN,
+    DEFAULT_DOOR_CLOSE_SEC,
+    DEFAULT_EVENING_END_HOUR,
+    DEFAULT_EVENING_START_HOUR,
+    DEFAULT_HOME_STATION,
+    DEFAULT_MIN_CHANGE_SEC,
+    DEFAULT_MORNING_END_HOUR,
+    DEFAULT_MORNING_START_HOUR,
+    DEFAULT_RESPONSE_TIMEOUT_MIN,
+    DEFAULT_SHORT_FORM_COACHES,
+    DEFAULT_WORK_STATION,
+    DIRECTION_HOMEBOUND,
+    DIRECTION_OUTBOUND,
+    DOMAIN,
+)
 from .coordinator import TrainTrackerCoordinator
 
 
@@ -64,6 +102,9 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_cancel_journey)
     websocket_api.async_register_command(hass, ws_stop_at_interchange)
     websocket_api.async_register_command(hass, ws_send_update)
+    websocket_api.async_register_command(hass, ws_get_user_settings)
+    websocket_api.async_register_command(hass, ws_save_user_settings)
+    websocket_api.async_register_command(hass, ws_save_shared_api_keys)
 
 
 @websocket_api.websocket_command(
@@ -196,3 +237,195 @@ async def ws_send_update(
         return
     await coord.async_send_manual_partner_update()
     connection.send_result(msg["id"], _build_ws_response(hass, coord))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/get_user_settings",
+        vol.Optional("entry_id"): str,
+    }
+)
+@callback
+def ws_get_user_settings(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Return editable profile settings & dropdown choices for the selected commuter."""
+    coord = _resolve_coordinator(hass, msg.get("entry_id"))
+    if coord is None:
+        connection.send_error(msg["id"], "not_configured", "Train Tracker is not configured")
+        return
+
+    entry = coord.entry
+    cfg = {**entry.data, **entry.options}
+
+    # Build device_tracker / person dropdown choices
+    tracker_options: list[dict[str, str]] = [{"value": "", "label": "(None)"}]
+    tracker_states = sorted(
+        [
+            st
+            for st in hass.states.async_all(["person", "device_tracker"])
+        ],
+        key=lambda st: (0 if st.domain == "person" else 1, st.name.lower()),
+    )
+    for st in tracker_states:
+        tracker_options.append(
+            {
+                "value": st.entity_id,
+                "label": f"{st.name} ({st.entity_id})",
+            }
+        )
+
+    # Build notify.* service dropdown choices
+    notify_services = hass.services.async_services().get("notify", {})
+    notify_names = sorted(
+        (f"notify.{svc}" for svc in notify_services),
+        key=lambda s: (0 if s.startswith("notify.mobile_app_") else 1, s),
+    )
+    notify_options: list[dict[str, str]] = [
+        {"value": "", "label": "(None)"},
+        *({"value": n, "label": n} for n in notify_names),
+    ]
+
+    shared = get_cached_api_keys(hass)
+
+    connection.send_result(
+        msg["id"],
+        {
+            "entry_id": entry.entry_id,
+            "is_admin": bool(connection.user and connection.user.is_admin),
+            "api_status": {
+                "has_departures_key": bool(shared.get(CONF_DEPARTURES_API_KEY)),
+                "has_service_details_key": bool(shared.get(CONF_SERVICE_DETAILS_API_KEY)),
+            },
+            "tracker_options": tracker_options,
+            "notify_options": notify_options,
+            "settings": {
+                CONF_COMMUTER_NAME: str(cfg.get(CONF_COMMUTER_NAME) or DEFAULT_COMMUTER_NAME),
+                CONF_TRACKER_ENTITY: str(cfg.get(CONF_TRACKER_ENTITY) or ""),
+                CONF_COMMUTER_NOTIFY_SERVICE: str(cfg.get(CONF_COMMUTER_NOTIFY_SERVICE) or ""),
+                CONF_PARTNER_NOTIFY_SERVICE: str(cfg.get(CONF_PARTNER_NOTIFY_SERVICE) or ""),
+                CONF_HOME_STATION: str(cfg.get(CONF_HOME_STATION) or DEFAULT_HOME_STATION),
+                CONF_WORK_STATION: str(cfg.get(CONF_WORK_STATION) or DEFAULT_WORK_STATION),
+                CONF_PRIMARY_VIA: str(cfg.get(CONF_PRIMARY_VIA) or ""),
+                CONF_FALLBACK_VIA: str(cfg.get(CONF_FALLBACK_VIA) or ""),
+                CONF_APPROACH_RADIUS_M: int(
+                    cfg.get(CONF_APPROACH_RADIUS_M, DEFAULT_APPROACH_RADIUS_M)
+                ),
+                CONF_RESPONSE_TIMEOUT_MIN: int(
+                    cfg.get(CONF_RESPONSE_TIMEOUT_MIN, DEFAULT_RESPONSE_TIMEOUT_MIN)
+                ),
+                CONF_MIN_CHANGE_SEC: int(cfg.get(CONF_MIN_CHANGE_SEC, DEFAULT_MIN_CHANGE_SEC)),
+                CONF_DOOR_CLOSE_SEC: int(cfg.get(CONF_DOOR_CLOSE_SEC, DEFAULT_DOOR_CLOSE_SEC)),
+                CONF_DELAY_ALERT_MIN: int(cfg.get(CONF_DELAY_ALERT_MIN, DEFAULT_DELAY_ALERT_MIN)),
+                CONF_SHORT_FORM_COACHES: int(
+                    cfg.get(CONF_SHORT_FORM_COACHES, DEFAULT_SHORT_FORM_COACHES)
+                ),
+                CONF_MORNING_START_HOUR: int(
+                    cfg.get(CONF_MORNING_START_HOUR, DEFAULT_MORNING_START_HOUR)
+                ),
+                CONF_MORNING_END_HOUR: int(
+                    cfg.get(CONF_MORNING_END_HOUR, DEFAULT_MORNING_END_HOUR)
+                ),
+                CONF_EVENING_START_HOUR: int(
+                    cfg.get(CONF_EVENING_START_HOUR, DEFAULT_EVENING_START_HOUR)
+                ),
+                CONF_EVENING_END_HOUR: int(
+                    cfg.get(CONF_EVENING_END_HOUR, DEFAULT_EVENING_END_HOUR)
+                ),
+            },
+        },
+    )
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/save_user_settings",
+        vol.Required("entry_id"): str,
+        vol.Required("settings"): dict,
+    }
+)
+@websocket_api.async_response
+async def ws_save_user_settings(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Save profile settings for the selected commuter and hot-reload their coordinator."""
+    entry = hass.config_entries.async_get_entry(msg["entry_id"])
+    if entry is None or entry.domain != DOMAIN:
+        connection.send_error(msg["id"], "not_found", "Commuter profile not found")
+        return
+
+    raw: dict[str, Any] = msg["settings"]
+    name = str(raw.get(CONF_COMMUTER_NAME) or DEFAULT_COMMUTER_NAME).strip()
+    home = str(raw.get(CONF_HOME_STATION) or DEFAULT_HOME_STATION).strip().upper()
+    work = str(raw.get(CONF_WORK_STATION) or DEFAULT_WORK_STATION).strip().upper()
+    if not home or not work:
+        connection.send_error(msg["id"], "invalid_stations", "Home and Destination CRS required")
+        return
+
+    new_options: dict[str, Any] = {
+        **entry.options,
+        CONF_COMMUTER_NAME: name,
+        CONF_TRACKER_ENTITY: str(raw.get(CONF_TRACKER_ENTITY) or "").strip(),
+        CONF_COMMUTER_NOTIFY_SERVICE: str(raw.get(CONF_COMMUTER_NOTIFY_SERVICE) or "").strip(),
+        CONF_PARTNER_NOTIFY_SERVICE: str(raw.get(CONF_PARTNER_NOTIFY_SERVICE) or "").strip(),
+        CONF_HOME_STATION: home,
+        CONF_WORK_STATION: work,
+        CONF_PRIMARY_VIA: str(raw.get(CONF_PRIMARY_VIA) or "").strip().upper(),
+        CONF_FALLBACK_VIA: str(raw.get(CONF_FALLBACK_VIA) or "").strip().upper(),
+        CONF_APPROACH_RADIUS_M: max(300, min(5000, int(raw.get(CONF_APPROACH_RADIUS_M, 1800)))),
+        CONF_RESPONSE_TIMEOUT_MIN: max(2, min(30, int(raw.get(CONF_RESPONSE_TIMEOUT_MIN, 8)))),
+        CONF_MIN_CHANGE_SEC: max(60, min(600, int(raw.get(CONF_MIN_CHANGE_SEC, 120)))),
+        CONF_DOOR_CLOSE_SEC: max(0, min(90, int(raw.get(CONF_DOOR_CLOSE_SEC, 30)))),
+        CONF_DELAY_ALERT_MIN: max(2, min(30, int(raw.get(CONF_DELAY_ALERT_MIN, 5)))),
+        CONF_SHORT_FORM_COACHES: max(2, min(8, int(raw.get(CONF_SHORT_FORM_COACHES, 5)))),
+        CONF_MORNING_START_HOUR: max(4, min(11, int(raw.get(CONF_MORNING_START_HOUR, 6)))),
+        CONF_MORNING_END_HOUR: max(7, min(14, int(raw.get(CONF_MORNING_END_HOUR, 11)))),
+        CONF_EVENING_START_HOUR: max(12, min(20, int(raw.get(CONF_EVENING_START_HOUR, 15)))),
+        CONF_EVENING_END_HOUR: max(18, min(23, int(raw.get(CONF_EVENING_END_HOUR, 23)))),
+    }
+
+    hass.config_entries.async_update_entry(
+        entry,
+        title=f"Train Tracker: {name} ({home} ↔ {work})",
+        options=new_options,
+    )
+    await hass.async_block_till_done()
+
+    coord = _resolve_coordinator(hass, entry.entry_id)
+    if coord is None:
+        connection.send_error(msg["id"], "reload_failed", "Coordinator unavailable after reload")
+        return
+    connection.send_result(msg["id"], _build_ws_response(hass, coord))
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/save_shared_api_keys",
+        vol.Optional("departures_api_key"): str,
+        vol.Optional("service_details_api_key"): str,
+    }
+)
+@websocket_api.require_admin
+@websocket_api.async_response
+async def ws_save_shared_api_keys(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Admin-only update of the global shared Rail Data Marketplace API keys."""
+    saved = await async_save_shared_api_keys(
+        hass,
+        departures_api_key=msg.get("departures_api_key"),
+        service_details_api_key=msg.get("service_details_api_key"),
+    )
+    connection.send_result(
+        msg["id"],
+        {
+            "has_departures_key": bool(saved.get(CONF_DEPARTURES_API_KEY)),
+            "has_service_details_key": bool(saved.get(CONF_SERVICE_DETAILS_API_KEY)),
+        },
+    )

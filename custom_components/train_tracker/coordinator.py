@@ -15,6 +15,7 @@ from homeassistant.helpers.storage import Store
 from homeassistant.helpers.update_coordinator import DataUpdateCoordinator, UpdateFailed
 from homeassistant.util import dt as dt_util
 
+from .api_store import get_cached_api_keys
 from .const import (
     ACTION_END_JOURNEY,
     ACTION_NOT_TRAVELLING,
@@ -85,33 +86,26 @@ def resolve_shared_api_keys(
     hass: HomeAssistant,
     entry: ConfigEntry | None = None,
 ) -> tuple[str, str, str, str]:
-    """Return (dep_key, svc_key, dep_url, svc_url), inheriting shared keys from existing entries."""
-    dep_key = ""
-    svc_key = ""
-    dep_url = DEFAULT_DEPARTURES_URL
-    svc_url = DEFAULT_SERVICE_DETAILS_URL
+    """Return (dep_key, svc_key, dep_url, svc_url) from global API store (or legacy entries)."""
+    cached = get_cached_api_keys(hass)
+    dep_key = str(cached.get(CONF_DEPARTURES_API_KEY) or "").strip()
+    svc_key = str(cached.get(CONF_SERVICE_DETAILS_API_KEY) or "").strip()
+    dep_url = str(cached.get(CONF_DEPARTURES_URL) or DEFAULT_DEPARTURES_URL).strip()
+    svc_url = str(cached.get(CONF_SERVICE_DETAILS_URL) or DEFAULT_SERVICE_DETAILS_URL).strip()
 
     if entry is not None:
         cfg = {**entry.data, **entry.options}
-        dep_key = str(cfg.get(CONF_DEPARTURES_API_KEY) or "").strip()
-        svc_key = str(cfg.get(CONF_SERVICE_DETAILS_API_KEY) or "").strip()
-        dep_url = str(cfg.get(CONF_DEPARTURES_URL) or DEFAULT_DEPARTURES_URL).strip()
-        svc_url = str(cfg.get(CONF_SERVICE_DETAILS_URL) or DEFAULT_SERVICE_DETAILS_URL).strip()
+        dep_key = dep_key or str(cfg.get(CONF_DEPARTURES_API_KEY) or "").strip()
+        svc_key = svc_key or str(cfg.get(CONF_SERVICE_DETAILS_API_KEY) or "").strip()
 
     for other in hass.config_entries.async_entries(DOMAIN):
-        if entry is not None and other.entry_id == entry.entry_id:
-            continue
+        if dep_key and svc_key:
+            break
         other_cfg = {**other.data, **other.options}
         if not dep_key:
             dep_key = str(other_cfg.get(CONF_DEPARTURES_API_KEY) or "").strip()
-            if dep_key and other_cfg.get(CONF_DEPARTURES_URL):
-                dep_url = str(other_cfg[CONF_DEPARTURES_URL]).strip()
         if not svc_key:
             svc_key = str(other_cfg.get(CONF_SERVICE_DETAILS_API_KEY) or "").strip()
-            if svc_key and other_cfg.get(CONF_SERVICE_DETAILS_URL):
-                svc_url = str(other_cfg[CONF_SERVICE_DETAILS_URL]).strip()
-        if dep_key and svc_key:
-            break
 
     return dep_key, svc_key, dep_url, svc_url
 
@@ -195,6 +189,19 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             _LOGGER,
             name=DOMAIN,
             update_interval=timedelta(seconds=POLL_COMMUTE_WINDOW_SEC),
+        )
+
+    def update_api_keys(self, keys: dict[str, str]) -> None:
+        """Hot-update shared Rail Data API credentials without restarting."""
+        session = async_get_clientsession(self.hass)
+        self.client = RailDataClient(
+            session=session,
+            departures_api_key=str(keys.get(CONF_DEPARTURES_API_KEY) or ""),
+            service_details_api_key=str(keys.get(CONF_SERVICE_DETAILS_API_KEY) or ""),
+            departures_url=str(keys.get(CONF_DEPARTURES_URL) or DEFAULT_DEPARTURES_URL),
+            service_details_url=str(
+                keys.get(CONF_SERVICE_DETAILS_URL) or DEFAULT_SERVICE_DETAILS_URL
+            ),
         )
 
     async def async_restore_state(self) -> None:

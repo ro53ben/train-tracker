@@ -15,6 +15,9 @@ class TrainTrackerPanel extends HTMLElement {
     this._error = null;
     this._selectedEntryId = window.localStorage.getItem("train_tracker_entry_id") || null;
     this._direction = new Date().getHours() < 13 ? "outbound" : "homebound";
+    this._settingsOpen = false;
+    this._settingsPayload = null;
+    this._savingSettings = false;
     this._pollTimer = null;
   }
 
@@ -41,7 +44,66 @@ class TrainTrackerPanel extends HTMLElement {
 
   _startPolling() {
     if (this._pollTimer) clearInterval(this._pollTimer);
-    this._pollTimer = setInterval(() => this._fetchState(true), 30000);
+    this._pollTimer = setInterval(() => {
+      if (!this._settingsOpen) this._fetchState(true);
+    }, 30000);
+  }
+
+  async _openSettings() {
+    if (!this._hass) return;
+    try {
+      const msg = { type: "train_tracker/get_user_settings" };
+      if (this._selectedEntryId) msg.entry_id = this._selectedEntryId;
+      this._settingsPayload = await this._hass.callWS(msg);
+      this._settingsOpen = true;
+      this._error = null;
+    } catch (err) {
+      this._error = err?.message || "Unable to load profile settings.";
+    }
+    this._render();
+  }
+
+  async _saveSettings(formEl) {
+    if (!this._hass || !this._settingsPayload) return;
+    const fd = new FormData(formEl);
+    const settings = {
+      commuter_name: fd.get("commuter_name"),
+      tracker_entity: fd.get("tracker_entity"),
+      commuter_notify_service: fd.get("commuter_notify_service"),
+      partner_notify_service: fd.get("partner_notify_service"),
+      home_station: fd.get("home_station"),
+      work_station: fd.get("work_station"),
+      primary_via: fd.get("primary_via"),
+      fallback_via: fd.get("fallback_via"),
+      approach_radius_m: Number(fd.get("approach_radius_m")),
+      response_timeout_min: Number(fd.get("response_timeout_min")),
+      min_change_sec: Number(fd.get("min_change_sec")),
+      door_close_sec: Number(fd.get("door_close_sec")),
+      delay_alert_min: Number(fd.get("delay_alert_min")),
+      short_form_coaches: Number(fd.get("short_form_coaches")),
+      morning_start_hour: Number(fd.get("morning_start_hour")),
+      morning_end_hour: Number(fd.get("morning_end_hour")),
+      evening_start_hour: Number(fd.get("evening_start_hour")),
+      evening_end_hour: Number(fd.get("evening_end_hour")),
+    };
+
+    this._savingSettings = true;
+    this._render();
+    try {
+      this._state = await this._hass.callWS({
+        type: "train_tracker/save_user_settings",
+        entry_id: this._settingsPayload.entry_id,
+        settings,
+      });
+      this._settingsOpen = false;
+      this._settingsPayload = null;
+      this._error = null;
+    } catch (err) {
+      this._error = err?.message || "Failed to save profile settings.";
+    } finally {
+      this._savingSettings = false;
+      this._render();
+    }
   }
 
   async _fetchState(silent = false) {
@@ -485,6 +547,136 @@ class TrainTrackerPanel extends HTMLElement {
     `;
   }
 
+  _renderSelectOptions(options, currentVal) {
+    const list = [...(options || [])];
+    if (currentVal && !list.some((o) => o.value === currentVal)) {
+      list.splice(1, 0, { value: currentVal, label: currentVal });
+    }
+    return list
+      .map(
+        (o) =>
+          `<option value="${this._escape(o.value)}" ${
+            o.value === currentVal ? "selected" : ""
+          }>${this._escape(o.label)}</option>`
+      )
+      .join("");
+  }
+
+  _renderSettingsModal() {
+    if (!this._settingsOpen || !this._settingsPayload) return "";
+    const s = this._settingsPayload.settings || {};
+    const trackerOpts = this._renderSelectOptions(
+      this._settingsPayload.tracker_options,
+      s.tracker_entity || ""
+    );
+    const commuterNotifyOpts = this._renderSelectOptions(
+      this._settingsPayload.notify_options,
+      s.commuter_notify_service || ""
+    );
+    const partnerNotifyOpts = this._renderSelectOptions(
+      this._settingsPayload.notify_options,
+      s.partner_notify_service || ""
+    );
+
+    return `
+      <div class="modal-backdrop" data-close-backdrop="1">
+        <div class="modal-card">
+          <div class="modal-header">
+            <div>
+              <div class="eyebrow">COMMUTER PROFILE</div>
+              <h2>Settings — ${this._escape(s.commuter_name || "Commuter")}</h2>
+            </div>
+            <button class="icon-btn" type="button" data-close-settings="1" title="Close">✕</button>
+          </div>
+
+          <form id="profile-settings-form" class="settings-form">
+            <div class="form-grid">
+              <label class="field">
+                <span>Commuter Name</span>
+                <input name="commuter_name" required value="${this._escape(s.commuter_name)}" />
+              </label>
+              <label class="field">
+                <span>Device Tracker / Person</span>
+                <select name="tracker_entity">${trackerOpts}</select>
+              </label>
+              <label class="field">
+                <span>Commuter Notify Service</span>
+                <select name="commuter_notify_service">${commuterNotifyOpts}</select>
+              </label>
+              <label class="field">
+                <span>Partner Notify Service (Homebound only)</span>
+                <select name="partner_notify_service">${partnerNotifyOpts}</select>
+              </label>
+              <label class="field">
+                <span>Home Station CRS</span>
+                <input name="home_station" required maxlength="3" value="${this._escape(s.home_station)}" />
+              </label>
+              <label class="field">
+                <span>Destination / Work Station CRS</span>
+                <input name="work_station" required maxlength="3" value="${this._escape(s.work_station)}" />
+              </label>
+              <label class="field">
+                <span>Primary Interchange CRS (blank = direct)</span>
+                <input name="primary_via" maxlength="3" value="${this._escape(s.primary_via)}" />
+              </label>
+              <label class="field">
+                <span>Fallback Interchange CRS (blank = direct)</span>
+                <input name="fallback_via" maxlength="3" value="${this._escape(s.fallback_via)}" />
+              </label>
+              <label class="field">
+                <span>Approach Radius (m)</span>
+                <input type="number" name="approach_radius_m" min="300" max="5000" step="100" value="${this._escape(s.approach_radius_m)}" />
+              </label>
+              <label class="field">
+                <span>Prompt Timeout (min)</span>
+                <input type="number" name="response_timeout_min" min="2" max="30" value="${this._escape(s.response_timeout_min)}" />
+              </label>
+              <label class="field">
+                <span>Min Platform Change (sec)</span>
+                <input type="number" name="min_change_sec" min="60" max="600" step="15" value="${this._escape(s.min_change_sec)}" />
+              </label>
+              <label class="field">
+                <span>Door-Close Cutoff (sec)</span>
+                <input type="number" name="door_close_sec" min="0" max="90" step="5" value="${this._escape(s.door_close_sec)}" />
+              </label>
+              <label class="field">
+                <span>Partner Delay Alert (min)</span>
+                <input type="number" name="delay_alert_min" min="2" max="30" value="${this._escape(s.delay_alert_min)}" />
+              </label>
+              <label class="field">
+                <span>Short-Form Threshold (≤ coaches)</span>
+                <input type="number" name="short_form_coaches" min="2" max="8" value="${this._escape(s.short_form_coaches)}" />
+              </label>
+              <label class="field">
+                <span>Outbound Window (Start–End Hour)</span>
+                <div class="inline-pair">
+                  <input type="number" name="morning_start_hour" min="4" max="11" value="${this._escape(s.morning_start_hour)}" />
+                  <span>to</span>
+                  <input type="number" name="morning_end_hour" min="7" max="14" value="${this._escape(s.morning_end_hour)}" />
+                </div>
+              </label>
+              <label class="field">
+                <span>Homebound Window (Start–End Hour)</span>
+                <div class="inline-pair">
+                  <input type="number" name="evening_start_hour" min="12" max="20" value="${this._escape(s.evening_start_hour)}" />
+                  <span>to</span>
+                  <input type="number" name="evening_end_hour" min="18" max="23" value="${this._escape(s.evening_end_hour)}" />
+                </div>
+              </label>
+            </div>
+
+            <div class="modal-footer">
+              <button class="btn btn-secondary" type="button" data-close-settings="1">Cancel</button>
+              <button class="btn btn-primary" type="submit" ${this._savingSettings ? "disabled" : ""}>
+                ${this._savingSettings ? "Saving…" : "Save Profile"}
+              </button>
+            </div>
+          </form>
+        </div>
+      </div>
+    `;
+  }
+
   _render() {
     const cfg = this._state?.config || {};
     const journey = this._state?.journey || null;
@@ -791,6 +983,93 @@ class TrainTrackerPanel extends HTMLElement {
           border-radius: 50%;
           background: var(--success-color, #4caf50);
         }
+        .topbar-right {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .icon-btn {
+          display: inline-flex;
+          align-items: center;
+          justify-content: center;
+          width: 36px;
+          height: 36px;
+          border: none;
+          border-radius: 8px;
+          background: rgba(255,255,255,0.18);
+          color: inherit;
+          cursor: pointer;
+          font-size: 1rem;
+        }
+        .icon-btn svg { width: 20px; height: 20px; fill: currentColor; }
+        .modal-backdrop {
+          position: fixed;
+          inset: 0;
+          background: rgba(0, 0, 0, 0.65);
+          z-index: 50;
+          display: flex;
+          align-items: center;
+          justify-content: center;
+          padding: 16px;
+        }
+        .modal-card {
+          background: var(--card-background-color, #1c1c1c);
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.15));
+          border-radius: 14px;
+          width: 100%;
+          max-width: 680px;
+          max-height: 88vh;
+          overflow-y: auto;
+          padding: 18px 20px;
+        }
+        .modal-header {
+          display: flex;
+          justify-content: space-between;
+          align-items: flex-start;
+          margin-bottom: 12px;
+        }
+        .modal-header .icon-btn {
+          background: var(--secondary-background-color, rgba(255,255,255,0.08));
+        }
+        .form-grid {
+          display: grid;
+          grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+          gap: 12px;
+        }
+        .field {
+          display: flex;
+          flex-direction: column;
+          gap: 5px;
+          font-size: 0.82rem;
+          color: var(--secondary-text-color, #aaa);
+        }
+        .field input,
+        .field select {
+          background: var(--secondary-background-color, rgba(255,255,255,0.06));
+          color: var(--primary-text-color, #eee);
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.16));
+          border-radius: 8px;
+          padding: 8px 10px;
+          font-size: 0.92rem;
+        }
+        .field select option {
+          background: var(--card-background-color, #1c1c1c);
+          color: var(--primary-text-color, #eee);
+        }
+        .inline-pair {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+        }
+        .inline-pair input { flex: 1; min-width: 0; }
+        .modal-footer {
+          display: flex;
+          justify-content: flex-end;
+          gap: 10px;
+          margin-top: 18px;
+          padding-top: 12px;
+          border-top: 1px solid var(--divider-color, rgba(255,255,255,0.1));
+        }
       </style>
 
       <header class="topbar">
@@ -800,9 +1079,19 @@ class TrainTrackerPanel extends HTMLElement {
             cfg.commuter_name ? ` — ${this._escape(cfg.commuter_name)}` : ""
           }</h1>
         </div>
-        <button class="btn btn-ghost" data-action="refresh" ${this._refreshing ? "disabled" : ""}>
-          ${this._refreshing ? "Refreshing…" : "Refresh"}
-        </button>
+        <div class="topbar-right">
+          <button class="btn btn-ghost" data-action="refresh" ${this._refreshing ? "disabled" : ""}>
+            ${this._refreshing ? "Refreshing…" : "Refresh"}
+          </button>
+          <button
+            class="icon-btn"
+            data-open-settings="1"
+            title="Settings for ${this._escape(cfg.commuter_name || "selected commuter")}"
+            aria-label="Commuter Profile Settings"
+          >
+            <svg viewBox="0 0 24 24"><path d="M19.14,12.94c0.04-0.3,0.06-0.61,0.06-0.94c0-0.32-0.02-0.64-0.07-0.94l2.03-1.58c0.18-0.14,0.23-0.41,0.12-0.61 l-1.92-3.32c-0.12-0.22-0.37-0.29-0.59-0.22l-2.39,0.96c-0.5-0.38-1.03-0.7-1.62-0.94L14.4,2.81c-0.04-0.24-0.24-0.41-0.48-0.41 h-3.84c-0.24,0-0.43,0.17-0.47,0.41L9.25,5.35C8.66,5.59,8.12,5.92,7.63,6.29L5.24,5.33c-0.22-0.08-0.47,0-0.59,0.22L2.74,8.87 C2.62,9.08,2.66,9.34,2.86,9.48l2.03,1.58C4.84,11.36,4.8,11.69,4.8,12s0.02,0.64,0.07,0.94l-2.03,1.58 c-0.18,0.14-0.23,0.41-0.12,0.61l1.92,3.32c0.12,0.22,0.37,0.29,0.59,0.22l2.39-0.96c0.5,0.38,1.03,0.7,1.62,0.94l0.36,2.54 c0.05,0.24,0.24,0.41,0.48,0.41h3.84c0.24,0,0.44-0.17,0.47-0.41l0.36-2.54c0.59-0.24,1.13-0.56,1.62-0.94l2.39,0.96 c0.22,0.08,0.47,0,0.59-0.22l1.92-3.32c0.12-0.22,0.07-0.47-0.12-0.61L19.14,12.94z M12,15.6c-1.98,0-3.6-1.62-3.6-3.6 s1.62-3.6,3.6-3.6s3.6,1.62,3.6,3.6S13.98,15.6,12,15.6z"/></svg>
+          </button>
+        </div>
       </header>
 
       <main class="container">
@@ -834,6 +1123,7 @@ class TrainTrackerPanel extends HTMLElement {
 
         ${this._renderLog(journey)}
       </main>
+      ${this._renderSettingsModal()}
     `;
 
     // Wire up HA mobile menu button if narrow
@@ -880,6 +1170,36 @@ class TrainTrackerPanel extends HTMLElement {
       const el = this.shadowRoot.querySelector(`[data-action="${key}"]`);
       if (el) el.addEventListener("click", () => this._callAction(wsType));
     });
+
+    const openSettingsBtn = this.shadowRoot.querySelector("[data-open-settings]");
+    if (openSettingsBtn) {
+      openSettingsBtn.addEventListener("click", () => this._openSettings());
+    }
+
+    this.shadowRoot.querySelectorAll("[data-close-settings]").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        this._settingsOpen = false;
+        this._render();
+      });
+    });
+
+    const backdrop = this.shadowRoot.querySelector("[data-close-backdrop]");
+    if (backdrop) {
+      backdrop.addEventListener("click", (ev) => {
+        if (ev.target === backdrop) {
+          this._settingsOpen = false;
+          this._render();
+        }
+      });
+    }
+
+    const settingsForm = this.shadowRoot.querySelector("#profile-settings-form");
+    if (settingsForm) {
+      settingsForm.addEventListener("submit", (ev) => {
+        ev.preventDefault();
+        this._saveSettings(settingsForm);
+      });
+    }
   }
 }
 
