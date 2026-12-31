@@ -19,6 +19,7 @@ class TrainTrackerPanel extends HTMLElement {
     this._settingsPayload = null;
     this._savingSettings = false;
     this._delayRepayEntries = [];
+    this._copiedId = null;
     this._pollTimer = null;
   }
 
@@ -142,6 +143,50 @@ class TrainTrackerPanel extends HTMLElement {
     } catch (err) {
       console.error("[TrainTracker] delay_repay_log fetch failed:", err);
     }
+  }
+
+  async _claimDelayRepay(entry) {
+    const lines = [
+      "Delay Repay Claim Details",
+      "─────────────────────────",
+    ];
+    if (entry.date) {
+      const d = new Date(entry.date + "T12:00:00");
+      lines.push(
+        "Date:               " +
+          d.toLocaleDateString("en-GB", {
+            weekday: "long",
+            day: "numeric",
+            month: "long",
+            year: "numeric",
+          })
+      );
+    }
+    const origin = entry.origin_name || entry.origin_crs || "";
+    const dest = entry.destination_name || entry.destination_crs || "";
+    lines.push(`Journey:            ${origin} → ${dest}`);
+    if (entry.route_label) lines.push(`Route:              ${this._escape(entry.route_label)}`);
+    if (entry.planned_departure) lines.push(`Planned departure:  ${entry.planned_departure}`);
+    if (entry.planned_arrival)   lines.push(`Planned arrival:    ${entry.planned_arrival}`);
+    if (entry.actual_arrival)    lines.push(`Actual arrival:     ${entry.actual_arrival}`);
+    lines.push(`Delay:              +${entry.delay_minutes} minutes`);
+
+    const text = lines.join("\n");
+    try {
+      await navigator.clipboard.writeText(text);
+    } catch (_) {
+      // clipboard unavailable — open portal anyway
+    }
+
+    window.open("https://delayrepay.southwesternrailway.com/", "_blank", "noopener");
+
+    // Brief "Copied!" flash on the button — handled by re-render with _copiedId set
+    this._copiedId = entry.id;
+    this._render();
+    setTimeout(() => {
+      this._copiedId = null;
+      this._render();
+    }, 2500);
   }
 
   async _toggleDelayRepayClaimed(delayId, currentlyClaimed) {
@@ -613,6 +658,13 @@ class TrainTrackerPanel extends HTMLElement {
             </div>
             <div class="dr-right">
               <span class="dr-delay ${claimed ? "" : "status-warn"}">${delay} late</span>
+              ${
+                !claimed
+                  ? `<button class="btn btn-primary dr-claim-btn" data-claim-entry-idx="${i}" title="Copy claim details &amp; open SWR Delay Repay portal">
+                      ${this._copiedId === e.id ? "Details copied ✓" : "Claim →"}
+                    </button>`
+                  : ""
+              }
               <label class="dr-claim-label" title="${claimed ? "Claimed — click to unmark" : "Mark as claimed"}">
                 <input
                   type="checkbox"
@@ -621,7 +673,7 @@ class TrainTrackerPanel extends HTMLElement {
                   data-claimed="${claimed ? "1" : "0"}"
                   ${claimed ? "checked" : ""}
                 />
-                ${claimed ? "Claimed ✓" : "Claim?"}
+                ${claimed ? "Claimed ✓" : "Filed? ☐"}
               </label>
             </div>
           </div>
@@ -1095,6 +1147,7 @@ class TrainTrackerPanel extends HTMLElement {
           color: var(--secondary-text-color, #aaa);
         }
         .dr-claim-cb { cursor: pointer; accent-color: var(--success-color, #4caf50); }
+        .dr-claim-btn { padding: 4px 10px; font-size: 0.78rem; }
         .commuter-bar {
           display: flex;
           gap: 8px;
@@ -1352,6 +1405,15 @@ class TrainTrackerPanel extends HTMLElement {
         const delayId = cb.getAttribute("data-delay-id");
         const claimed = cb.getAttribute("data-claimed") === "1";
         this._toggleDelayRepayClaimed(delayId, claimed);
+      });
+    });
+
+    // Wire up delay repay Claim → buttons
+    this.shadowRoot.querySelectorAll(".dr-claim-btn").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const idx = parseInt(btn.getAttribute("data-claim-entry-idx"), 10);
+        const entries = this._delayRepayEntries || [];
+        if (entries[idx]) this._claimDelayRepay(entries[idx]);
       });
     });
   }

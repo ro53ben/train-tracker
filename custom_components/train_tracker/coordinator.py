@@ -492,13 +492,17 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                     if planned_arr
                     else self.engine.state.delay_minutes
                 )
+                origin = self._original_origin_crs or self.home_station
+                dest = self.engine.state.destination_crs
                 await async_add_delay_repay_entry(
                     self.hass,
                     commuter_name=self.commuter_name,
                     entry_id=self.entry.entry_id,
                     direction=self.engine.state.direction,
-                    origin_crs=self._original_origin_crs or self.home_station,
-                    destination_crs=self.engine.state.destination_crs,
+                    origin_crs=origin,
+                    destination_crs=dest,
+                    origin_name=station_name(origin),
+                    destination_name=station_name(dest),
                     route_label=self._original_route_label or "Direct",
                     planned_departure=self._original_planned_departure,
                     planned_arrival=planned_arr,
