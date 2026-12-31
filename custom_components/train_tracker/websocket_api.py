@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from datetime import UTC
 from typing import Any
 
 import voluptuous as vol
@@ -48,7 +49,11 @@ from .const import (
     DOMAIN,
 )
 from .coordinator import TrainTrackerCoordinator
-from .delay_repay import async_load_delay_repay_log, async_mark_delay_repay_claimed
+from .delay_repay import (
+    async_add_delay_repay_entry,
+    async_load_delay_repay_log,
+    async_mark_delay_repay_claimed,
+)
 
 
 def _get_coordinators(hass: HomeAssistant) -> dict[str, TrainTrackerCoordinator]:
@@ -107,6 +112,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_save_user_settings)
     websocket_api.async_register_command(hass, ws_save_shared_api_keys)
     websocket_api.async_register_command(hass, ws_delay_repay_log)
+    websocket_api.async_register_command(hass, ws_delay_repay_add)
     websocket_api.async_register_command(hass, ws_delay_repay_mark_claimed)
 
 
@@ -452,6 +458,65 @@ async def ws_delay_repay_log(
     if entry_id_filter:
         entries = [e for e in entries if e.get("entry_id") == entry_id_filter]
     connection.send_result(msg["id"], {"entries": list(reversed(entries))})
+
+
+@websocket_api.websocket_command(
+    {
+        vol.Required("type"): "train_tracker/delay_repay_add",
+        vol.Required("entry_id"): str,
+        vol.Required("direction"): str,
+        vol.Required("origin_crs"): str,
+        vol.Required("destination_crs"): str,
+        vol.Required("delay_minutes"): int,
+        vol.Optional("origin_name"): str,
+        vol.Optional("destination_name"): str,
+        vol.Optional("route_label"): str,
+        vol.Optional("planned_departure"): str,
+        vol.Optional("planned_arrival"): str,
+        vol.Optional("actual_arrival"): str,
+        vol.Optional("date"): str,
+    }
+)
+@websocket_api.async_response
+async def ws_delay_repay_add(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Manually add a delay repay entry (e.g. for journeys not auto-logged)."""
+    from datetime import datetime
+
+    actual_hhmm = msg.get("actual_arrival")
+    date_str = msg.get("date")
+    if date_str:
+        naive = datetime.strptime(date_str, "%Y-%m-%d").replace(tzinfo=UTC)
+        if actual_hhmm:
+            h, m = (int(x) for x in actual_hhmm.split(":"))
+            naive = naive.replace(hour=h, minute=m)
+        actual_arrival_dt: datetime = naive
+    else:
+        actual_arrival_dt = datetime.now(tz=UTC)
+
+    entry_id = msg["entry_id"]
+    coordinator = _get_coordinators(hass).get(entry_id)
+    commuter_name = coordinator.commuter_name if coordinator else entry_id
+
+    await async_add_delay_repay_entry(
+        hass,
+        commuter_name=commuter_name,
+        entry_id=entry_id,
+        direction=msg["direction"],
+        origin_crs=msg["origin_crs"],
+        destination_crs=msg["destination_crs"],
+        origin_name=msg.get("origin_name", ""),
+        destination_name=msg.get("destination_name", ""),
+        route_label=msg.get("route_label", "Direct"),
+        planned_departure=msg.get("planned_departure"),
+        planned_arrival=msg.get("planned_arrival"),
+        actual_arrival_dt=actual_arrival_dt,
+        delay_minutes=msg["delay_minutes"],
+    )
+    connection.send_result(msg["id"], {"added": True})
 
 
 @websocket_api.websocket_command(
