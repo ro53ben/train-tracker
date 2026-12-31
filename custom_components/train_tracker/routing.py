@@ -255,11 +255,9 @@ def build_route_recommendation(
     fallback_to_dest = fallback_to_dest or []
 
     # 1. Direct trains (e.g., Waterloo -> Addlestone via Staines/VIR, or Addlestone -> Egham)
-    seen_direct_ids: set[str] = set()
     for svc in direct_services or []:
         if svc.is_cancelled or not svc.calls_at(destination_crs):
             continue
-        seen_direct_ids.add(svc.service_id)
         final_arr = _service_arrival_at(svc, destination_crs)
         via_label = (
             f"Direct via {station_name(fallback_via)}"
@@ -288,10 +286,10 @@ def build_route_recommendation(
             )
         )
 
-    # 2. Primary corridor (optional, e.g. via WYB) — skip services already included as direct
+    # 2. Primary corridor (optional, e.g. via WYB)
     primary_options: list[JourneyOption] = []
     if primary_via:
-        primary_leg1 = [s for s in origin_to_primary if s.service_id not in seen_direct_ids]
+        primary_leg1 = origin_to_primary
         primary_options = _stitch_corridor_options(
             leg1_services=primary_leg1,
             leg2_services=primary_to_dest,
@@ -306,7 +304,7 @@ def build_route_recommendation(
 
     # 3. Fallback corridor (optional, e.g. via VIR)
     if fallback_via:
-        fallback_leg1 = [s for s in origin_to_fallback if s.service_id not in seen_direct_ids]
+        fallback_leg1 = origin_to_fallback
         fallback_options = _stitch_corridor_options(
             leg1_services=fallback_leg1,
             leg2_services=fallback_to_dest,
