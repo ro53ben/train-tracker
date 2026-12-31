@@ -19,7 +19,8 @@ class TrainTrackerPanel extends HTMLElement {
     this._settingsPayload = null;
     this._savingSettings = false;
     this._delayRepayEntries = [];
-    this._copiedId = null;
+    this._expandedClaimId = null;
+    this._copiedField = null;
     this._pollTimer = null;
   }
 
@@ -145,48 +146,22 @@ class TrainTrackerPanel extends HTMLElement {
     }
   }
 
-  async _claimDelayRepay(entry) {
-    const lines = [
-      "Delay Repay Claim Details",
-      "─────────────────────────",
-    ];
-    if (entry.date) {
-      const d = new Date(entry.date + "T12:00:00");
-      lines.push(
-        "Date:               " +
-          d.toLocaleDateString("en-GB", {
-            weekday: "long",
-            day: "numeric",
-            month: "long",
-            year: "numeric",
-          })
-      );
-    }
-    const origin = entry.origin_name || entry.origin_crs || "";
-    const dest = entry.destination_name || entry.destination_crs || "";
-    lines.push(`Journey:            ${origin} → ${dest}`);
-    if (entry.route_label) lines.push(`Route:              ${this._escape(entry.route_label)}`);
-    if (entry.planned_departure) lines.push(`Planned departure:  ${entry.planned_departure}`);
-    if (entry.planned_arrival)   lines.push(`Planned arrival:    ${entry.planned_arrival}`);
-    if (entry.actual_arrival)    lines.push(`Actual arrival:     ${entry.actual_arrival}`);
-    lines.push(`Delay:              +${entry.delay_minutes} minutes`);
-
-    const text = lines.join("\n");
-    try {
-      await navigator.clipboard.writeText(text);
-    } catch (_) {
-      // clipboard unavailable — open portal anyway
-    }
-
-    window.open("https://delayrepay.southwesternrailway.com/", "_blank", "noopener");
-
-    // Brief "Copied!" flash on the button — handled by re-render with _copiedId set
-    this._copiedId = entry.id;
+  _toggleClaimExpand(entryId) {
+    this._expandedClaimId = this._expandedClaimId === entryId ? null : entryId;
+    this._copiedField = null;
     this._render();
-    setTimeout(() => {
-      this._copiedId = null;
+  }
+
+  async _copyField(fieldKey, value) {
+    try {
+      await navigator.clipboard.writeText(value);
+      this._copiedField = fieldKey;
       this._render();
-    }, 2500);
+      setTimeout(() => {
+        this._copiedField = null;
+        this._render();
+      }, 1800);
+    } catch (_) {}
   }
 
   async _toggleDelayRepayClaimed(delayId, currentlyClaimed) {
@@ -660,8 +635,8 @@ class TrainTrackerPanel extends HTMLElement {
               <span class="dr-delay ${claimed ? "" : "status-warn"}">${delay} late</span>
               ${
                 !claimed
-                  ? `<button class="btn btn-primary dr-claim-btn" data-claim-entry-idx="${i}" title="Copy claim details &amp; open SWR Delay Repay portal">
-                      ${this._copiedId === e.id ? "Details copied ✓" : "Claim →"}
+                  ? `<button class="btn btn-primary dr-claim-btn" data-claim-entry-idx="${i}">
+                      ${this._expandedClaimId === e.id ? "Hide ▲" : "Claim →"}
                     </button>`
                   : ""
               }
@@ -677,6 +652,7 @@ class TrainTrackerPanel extends HTMLElement {
               </label>
             </div>
           </div>
+          ${this._expandedClaimId === e.id ? this._renderClaimCard(e) : ""}
         `;
       })
       .join("");
@@ -699,6 +675,60 @@ class TrainTrackerPanel extends HTMLElement {
             : `<div class="dr-list">${rows}</div>`
         }
       </section>
+    `;
+  }
+
+  _renderClaimCard(e) {
+    const d = e.date ? new Date(e.date + "T12:00:00") : null;
+    const dateStr = d
+      ? d.toLocaleDateString("en-GB", {
+          weekday: "long",
+          day: "numeric",
+          month: "long",
+          year: "numeric",
+        })
+      : "";
+    const origin = e.origin_name || e.origin_crs || "";
+    const dest   = e.destination_name || e.destination_crs || "";
+
+    const fields = [
+      { key: "date",      label: "Date",              value: dateStr },
+      { key: "origin",    label: "From",              value: origin },
+      { key: "dest",      label: "To",                value: dest },
+      { key: "dep",       label: "Planned departure", value: e.planned_departure || "" },
+      { key: "arr_plan",  label: "Planned arrival",   value: e.planned_arrival || "" },
+      { key: "arr_act",   label: "Actual arrival",    value: e.actual_arrival || "" },
+      { key: "delay",     label: "Delay (minutes)",   value: String(e.delay_minutes) },
+    ].filter((f) => f.value);
+
+    const rows = fields
+      .map((f) => {
+        const copied = this._copiedField === `${e.id}:${f.key}`;
+        return `
+          <div class="cc-row">
+            <span class="cc-label">${f.label}</span>
+            <span class="cc-value">${this._escape(f.value)}</span>
+            <button
+              class="cc-copy ${copied ? "cc-copied" : ""}"
+              data-copy-id="${this._escape(e.id)}"
+              data-copy-key="${f.key}"
+              data-copy-val="${this._escape(f.value)}"
+              title="Copy ${f.label}"
+            >${copied ? "✓" : "Copy"}</button>
+          </div>`;
+      })
+      .join("");
+
+    return `
+      <div class="claim-card">
+        <div class="claim-card-head">
+          <span>Claim reference details</span>
+          <a href="https://delayrepay.southwesternrailway.com/" target="_blank" rel="noopener" class="btn btn-primary cc-portal-btn">
+            Open SWR Portal ↗
+          </a>
+        </div>
+        <div class="cc-fields">${rows}</div>
+      </div>
     `;
   }
 
@@ -1148,6 +1178,45 @@ class TrainTrackerPanel extends HTMLElement {
         }
         .dr-claim-cb { cursor: pointer; accent-color: var(--success-color, #4caf50); }
         .dr-claim-btn { padding: 4px 10px; font-size: 0.78rem; }
+        .claim-card {
+          margin: 2px 0 6px 0;
+          border: 1px solid var(--primary-color, #03a9f4);
+          border-radius: 8px;
+          overflow: hidden;
+          font-size: 0.83rem;
+        }
+        .claim-card-head {
+          display: flex;
+          justify-content: space-between;
+          align-items: center;
+          padding: 7px 10px;
+          background: rgba(3,169,244,0.1);
+          font-weight: 600;
+          font-size: 0.8rem;
+          color: var(--primary-color, #03a9f4);
+        }
+        .cc-portal-btn { padding: 4px 10px; font-size: 0.78rem; text-decoration: none; }
+        .cc-fields { display: flex; flex-direction: column; }
+        .cc-row {
+          display: flex;
+          align-items: center;
+          gap: 8px;
+          padding: 5px 10px;
+          border-top: 1px solid var(--divider-color, rgba(255,255,255,0.08));
+        }
+        .cc-label { width: 130px; flex-shrink: 0; color: var(--secondary-text-color, #aaa); }
+        .cc-value { flex: 1; font-family: monospace; }
+        .cc-copy {
+          flex-shrink: 0;
+          padding: 2px 8px;
+          font-size: 0.75rem;
+          border: 1px solid var(--divider-color, rgba(255,255,255,0.2));
+          border-radius: 5px;
+          background: transparent;
+          color: var(--secondary-text-color, #aaa);
+          cursor: pointer;
+        }
+        .cc-copied { color: var(--success-color, #4caf50); border-color: var(--success-color, #4caf50); }
         .commuter-bar {
           display: flex;
           gap: 8px;
@@ -1408,12 +1477,22 @@ class TrainTrackerPanel extends HTMLElement {
       });
     });
 
-    // Wire up delay repay Claim → buttons
+    // Wire up delay repay Claim → / Hide toggle buttons
     this.shadowRoot.querySelectorAll(".dr-claim-btn").forEach((btn) => {
       btn.addEventListener("click", () => {
         const idx = parseInt(btn.getAttribute("data-claim-entry-idx"), 10);
-        const entries = this._delayRepayEntries || [];
-        if (entries[idx]) this._claimDelayRepay(entries[idx]);
+        const entry = (this._delayRepayEntries || [])[idx];
+        if (entry) this._toggleClaimExpand(entry.id);
+      });
+    });
+
+    // Wire up per-field copy buttons inside claim cards
+    this.shadowRoot.querySelectorAll(".cc-copy").forEach((btn) => {
+      btn.addEventListener("click", () => {
+        const id  = btn.getAttribute("data-copy-id");
+        const key = btn.getAttribute("data-copy-key");
+        const val = btn.getAttribute("data-copy-val");
+        this._copyField(`${id}:${key}`, val);
       });
     });
   }
