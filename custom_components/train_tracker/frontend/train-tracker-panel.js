@@ -604,7 +604,7 @@ class TrainTrackerPanel extends HTMLElement {
 
     const rows = entries
       .slice(0, 50)
-      .map((e) => {
+      .map((e, i) => {
         const claimed = Boolean(e.claimed);
         const dateStr = e.date
           ? new Date(e.date + "T12:00:00").toLocaleDateString("en-GB", {
