@@ -71,8 +71,7 @@ class JourneyEngine:
         commuter_name: str = "Ben",
         home_station: str = "ASN",
         work_station: str = "WAT",
-        primary_via: str = "WYB",
-        fallback_via: str = "VIR",
+        interchanges: tuple[str, ...] = ("WYB", "WOK", "VIR"),
         approach_radius_m: int = 1800,
         response_timeout_min: int = 8,
         min_change_sec: int = DEFAULT_MIN_CHANGE_SEC,
@@ -84,8 +83,7 @@ class JourneyEngine:
         self.commuter_name = commuter_name
         self.home_station = home_station.upper()
         self.work_station = work_station.upper()
-        self.primary_via = primary_via.upper()
-        self.fallback_via = fallback_via.upper()
+        self.interchanges = interchanges
         self.approach_radius_m = approach_radius_m
         self.response_timeout_min = response_timeout_min
         self.min_change_sec = min_change_sec
@@ -315,11 +313,15 @@ class JourneyEngine:
 
         # Notify Jo ONLY on homebound journeys
         if direction == DIRECTION_HOMEBOUND:
-            via_note = ""
-            if option.corridor == "fallback" or option.interchange_crs == self.fallback_via:
-                via_note = f" (travelling via {station_name(self.fallback_via)})"
-            elif option.interchange_crs:
-                via_note = f" (via {station_name(option.interchange_crs)})"
+            via = option.interchange_crs or next(
+                (
+                    crs
+                    for crs in self.interchanges
+                    if option.leg1.calls_before(crs, self.state.destination_crs)
+                ),
+                None,
+            )
+            via_note = f" (via {station_name(via)})" if via else ""
 
             jo_msg = (
                 f"{self.commuter_name} is on the {option.leg1.std} from "

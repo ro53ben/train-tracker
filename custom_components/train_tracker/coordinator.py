@@ -73,6 +73,7 @@ from .const import (
     STATE_IDLE,
     STATE_TRACKING,
     parse_action_id,
+    parse_crs_list,
     station_name,
 )
 from .delay_repay import async_add_delay_repay_entry
@@ -129,8 +130,10 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.work_station: str = (
             str(cfg.get(CONF_WORK_STATION, DEFAULT_WORK_STATION)).strip().upper()
         )
-        self.primary_via: str = str(cfg.get(CONF_PRIMARY_VIA) or "").strip().upper()
-        self.fallback_via: str = str(cfg.get(CONF_FALLBACK_VIA) or "").strip().upper()
+        # Where to change trains, in order of preference
+        self.interchanges: tuple[str, ...] = parse_crs_list(
+            f"{cfg.get(CONF_PRIMARY_VIA) or ''} {cfg.get(CONF_FALLBACK_VIA) or ''}"
+        )
         self.tracker_entity: str = cfg.get(CONF_TRACKER_ENTITY, "")
         self.min_change_sec: int = int(cfg.get(CONF_MIN_CHANGE_SEC, DEFAULT_MIN_CHANGE_SEC))
         self.door_close_sec: int = int(cfg.get(CONF_DOOR_CLOSE_SEC, DEFAULT_DOOR_CLOSE_SEC))
@@ -160,8 +163,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             commuter_name=self.commuter_name,
             home_station=self.home_station,
             work_station=self.work_station,
-            primary_via=self.primary_via,
-            fallback_via=self.fallback_via,
+            interchanges=self.interchanges,
             approach_radius_m=int(cfg.get(CONF_APPROACH_RADIUS_M, DEFAULT_APPROACH_RADIUS_M)),
             response_timeout_min=int(
                 cfg.get(CONF_RESPONSE_TIMEOUT_MIN, DEFAULT_RESPONSE_TIMEOUT_MIN)
@@ -385,7 +387,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         try:
             # During 20s platform-allocation fast polling for a locked train, throttle full
-            # 5-board corridor refreshes to ~55s when Service Details (RID) is available.
+            # corridor refreshes to ~55s when Service Details (RID) is available.
             skip_boards = (
                 self.engine.state.status == STATE_TRACKING
                 and self.client.has_service_details_key
@@ -543,39 +545,17 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         else:
             origin, dest = self.home_station, self.work_station
 
-        coros: dict[str, Any] = {
-            "direct": self.client.async_get_departures(origin, filter_crs=dest, num_rows=10),
-        }
-        if self.primary_via:
-            coros["o2p"] = self.client.async_get_departures(
-                origin, filter_crs=self.primary_via, num_rows=10
-            )
-            coros["p2d"] = self.client.async_get_departures(
-                self.primary_via, filter_crs=dest, num_rows=10
-            )
-        if self.fallback_via:
-            coros["o2f"] = self.client.async_get_departures(
-                origin, filter_crs=self.fallback_via, num_rows=10
-            )
-            coros["f2d"] = self.client.async_get_departures(
-                self.fallback_via, filter_crs=dest, num_rows=10
-            )
-
-        keys = list(coros.keys())
-        values = await asyncio.gather(*coros.values())
-        fetched = dict(zip(keys, values, strict=True))
+        direct, *legs = await asyncio.gather(
+            self.client.async_get_departures(origin, filter_crs=dest, num_rows=10),
+            *(self.client.async_get_legs(origin, via, dest) for via in self.interchanges),
+        )
 
         return build_route_recommendation(
             direction=direction,
             origin_crs=origin,
             destination_crs=dest,
-            primary_via=self.primary_via,
-            fallback_via=self.fallback_via,
-            origin_to_primary=fetched.get("o2p", []),
-            primary_to_dest=fetched.get("p2d", []),
-            origin_to_fallback=fetched.get("o2f", []),
-            fallback_to_dest=fetched.get("f2d", []),
-            direct_services=fetched.get("direct", []),
+            interchanges=dict(zip(self.interchanges, legs, strict=True)),
+            direct_services=direct,
             min_change_sec=self.min_change_sec,
             door_close_sec=self.door_close_sec,
             now=now,
@@ -709,10 +689,6 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "home_station_name": station_name(self.home_station),
                 "work_station": self.work_station,
                 "work_station_name": station_name(self.work_station),
-                "primary_via": self.primary_via,
-                "primary_via_name": station_name(self.primary_via) if self.primary_via else "",
-                "fallback_via": self.fallback_via,
-                "fallback_via_name": station_name(self.fallback_via) if self.fallback_via else "",
                 "short_form_coaches": self.short_form_coaches,
                 "has_service_details_key": self.client.has_service_details_key,
             },
@@ -823,20 +799,23 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             services = await self.client.async_get_departures(
                 interchange_crs,
                 filter_crs=destination_crs,
-                num_rows=5,
+                num_rows=10,
             )
         except Exception:  # noqa: BLE001
             await self.async_cancel_journey()
             return
 
-        from .routing import _service_arrival_at, diff_minutes
+        from .routing import diff_minutes
 
+        started_from = st.active_option.leg1.board_crs if st.active_option else ""
         alternatives: list[JourneyOption] = []
         for svc in services:
             # The missed train can still be on the board for a minute or two
             if svc.service_id == missed_id or svc.is_cancelled or not svc.calls_at(destination_crs):
                 continue
-            final_arr = _service_arrival_at(svc, destination_crs)
+            if svc.calls_before(started_from, destination_crs):
+                continue  # goes back the way they came
+            final_arr = svc.arrival_at(destination_crs)
             alternatives.append(
                 JourneyOption(
                     option_id=f"missed:{svc.service_id}",

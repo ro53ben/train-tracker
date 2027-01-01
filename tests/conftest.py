@@ -70,6 +70,7 @@ sys.modules.update(
 
 
 @pytest.fixture
-def ha() -> FakeHomeAssistant:
+def ha(monkeypatch: pytest.MonkeyPatch) -> FakeHomeAssistant:
     _FAKE.reset()
+    monkeypatch.setattr("custom_components.train_tracker.rail_api._now_uk", lambda: _FAKE.now)
     return _FAKE

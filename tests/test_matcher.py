@@ -35,8 +35,8 @@ def test_is_approaching_waterloo_detects_movement_toward_station() -> None:
     assert has_departed_station(leaving, "WAT", depart_radius_m=900) is True
 
 
-def test_guess_train_distinguishes_primary_vs_fallback_corridor() -> None:
-    primary_svc = TrainService(
+def test_guess_train_distinguishes_main_line_from_staines_line() -> None:
+    main_line_svc = TrainService(
         service_id="wat_wyb",
         origin_crs="WAT",
         origin_name="London Waterloo",
@@ -51,7 +51,7 @@ def test_guess_train_distinguishes_primary_vs_fallback_corridor() -> None:
             CallingPoint("WYB", "Weybridge", st="17:48", et="17:48"),
         ],
     )
-    fallback_svc = TrainService(
+    staines_line_svc = TrainService(
         service_id="wat_vir",
         origin_crs="WAT",
         origin_name="London Waterloo",
@@ -71,34 +71,34 @@ def test_guess_train_distinguishes_primary_vs_fallback_corridor() -> None:
 
     candidates = [
         JourneyOption(
-            option_id="primary:wat_wyb",
+            option_id="main_line",
             route_label="Via Weybridge",
-            corridor="primary",
-            leg1=primary_svc,
+            corridor="fallback",  # doesn't say which line it's on
+            leg1=main_line_svc,
             interchange_crs="WYB",
             destination_crs="ASN",
         ),
         JourneyOption(
-            option_id="fallback:wat_vir",
-            route_label="Via Virginia Water",
-            corridor="fallback",
-            leg1=fallback_svc,
+            option_id="staines_line",
+            route_label="Direct via Virginia Water",
+            corridor="direct",
+            leg1=staines_line_svc,
             destination_crs="ASN",
         ),
     ]
 
-    # GPS shows commuter at Waterloo at 17:19, then passing Twickenham at 17:42 -> fallback!
+    # GPS shows commuter at Waterloo at 17:19, then passing Twickenham at 17:42 -> Staines line!
     fixes_vir = [_fix("WAT", 17, 19), _fix("TWI", 17, 42)]
     picked_vir = guess_train_from_gps(
         fixes_vir, candidates, now=datetime(2026, 5, 4, 17, 43), origin_crs="WAT"
     )
     assert picked_vir is not None
-    assert picked_vir.option_id == "fallback:wat_vir"
+    assert picked_vir.option_id == "staines_line"
 
-    # GPS shows commuter at Waterloo at 17:19, then passing Surbiton at 17:37 -> primary!
+    # GPS shows commuter at Waterloo at 17:19, then passing Surbiton at 17:37 -> main line!
     fixes_wyb = [_fix("WAT", 17, 19), _fix("SUR", 17, 37)]
     picked_wyb = guess_train_from_gps(
         fixes_wyb, candidates, now=datetime(2026, 5, 4, 17, 38), origin_crs="WAT"
     )
     assert picked_wyb is not None
-    assert picked_wyb.option_id == "primary:wat_wyb"
+    assert picked_wyb.option_id == "main_line"

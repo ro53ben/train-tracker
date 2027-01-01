@@ -7,5 +7,5 @@
   "documentation": "https://github.com/ro53ben/train-tracker",
   "iot_class": "cloud_polling",
   "requirements": [],
-  "version": "0.5.16"
+  "version": "0.5.17"
 }

@@ -20,6 +20,9 @@ from .routing import diff_minutes
 
 _LOGGER = logging.getLogger(__name__)
 
+# How far past each arrival to look for onward trains, as a later one can get there first
+_ONWARD_CHOICE_MIN = 30
+
 
 def _now_uk() -> datetime:
     try:
@@ -266,7 +269,7 @@ class RailDataClient:
         url = f"{self._departures_url}/GetDepBoardWithDetails/{station}"
         params = {
             "numRows": num_rows,
-            "timeOffset": time_offset,
+            "timeOffset": min(time_offset, 119),  # the most this API allows
             "timeWindow": time_window,
         }
         if filter_crs:
@@ -292,6 +295,39 @@ class RailDataClient:
                 seen = {svc.service_id for svc in services}
                 services += [svc for svc in later if svc.service_id not in seen]
         return services
+
+    async def async_get_legs(
+        self, origin: str, via: str, destination: str
+    ) -> tuple[list[TrainService], list[TrainService]]:
+        """Return the trains from origin to an interchange, and from there to the destination.
+
+        Each call returns at most 10 rows, which from Woking to Waterloo is about 40 minutes'
+        worth, so onward trains are looked up from when the trains from origin get there.
+        """
+        to_via = await self.async_get_departures(origin, filter_crs=via, num_rows=10)
+        now = f"{_now_uk():%H:%M}"
+        stops = [svc.calling_point_after_board(via) for svc in to_via]
+        offsets = [diff_minutes(now, stop.effective_time_str) for stop in stops if stop]
+
+        onward: dict[str, TrainService] = {}
+        seen_until = -1
+        for arrival in sorted(max(0, offset) for offset in offsets if offset is not None):
+            if seen_until >= arrival + _ONWARD_CHOICE_MIN:
+                continue
+            try:
+                board = await self.async_get_departures(
+                    via, filter_crs=destination, num_rows=10, time_offset=arrival
+                )
+            except RailApiError:
+                if not onward:
+                    raise
+                break  # the trains found so far are still worth showing
+            new = {svc.service_id: svc for svc in board if svc.service_id not in onward}
+            if not new:
+                break  # no more trains tonight
+            onward.update(new)
+            seen_until = diff_minutes(now, board[-1].std) or 0
+        return to_via, list(onward.values())
 
     async def async_find_service_on_board(
         self,

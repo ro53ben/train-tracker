@@ -3,7 +3,7 @@
     "step": {
       "user": {
         "title": "Add Train Tracker Commuter",
-        "description": "{api_key_note}\n\nLeave Primary/Fallback Interchange blank for direct routes (e.g. ASN ↔ EGH).",
+        "description": "{api_key_note}\n\nLeave Primary/Fallback Interchange blank for direct routes (e.g. ASN ↔ EGH). You can list several fallbacks: only the ones with trains that day are used.",
         "data": {
           "commuter_name": "Commuter Name (e.g. Ben or Frazer)",
           "tracker_entity": "Commuter Device Tracker / Person Entity",
@@ -12,7 +12,7 @@
           "home_station": "Home Station CRS (e.g. ASN)",
           "work_station": "Destination / Work Station CRS (e.g. WAT or EGH)",
           "primary_via": "Primary Interchange CRS (optional, e.g. WYB — blank for direct)",
-          "fallback_via": "Fallback Interchange CRS (optional, e.g. VIR — blank for direct)",
+          "fallback_via": "Fallback Interchange CRS codes, in order (optional, e.g. WOK, VIR — blank for direct)",
           "departures_api_key": "Live Departure Board API Key (Consumer Key)",
           "service_details_api_key": "Query Services / Service Details API Key (optional)"
         }
@@ -39,7 +39,7 @@
           "home_station": "Home Station CRS",
           "work_station": "Destination / Work Station CRS",
           "primary_via": "Primary Interchange CRS (optional)",
-          "fallback_via": "Fallback Interchange CRS (optional)",
+          "fallback_via": "Fallback Interchange CRS codes, in order (optional, e.g. WOK, VIR)",
           "approach_radius_m": "Destination Approach Radius (metres)",
           "response_timeout_min": "Prompt Timeout Before GPS Auto-Guess (minutes)",
           "min_change_sec": "Minimum Platform Change Time (seconds)",

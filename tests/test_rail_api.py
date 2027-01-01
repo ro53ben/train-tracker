@@ -6,17 +6,19 @@ import re
 from datetime import datetime, timedelta
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 
 from custom_components.train_tracker import rail_api
 from custom_components.train_tracker.const import (
-    FALLBACK_CORRIDOR_CRS,
-    PRIMARY_CORRIDOR_CRS,
+    MAIN_LINE_CRS,
+    STAINES_LINE_CRS,
     STATIONS,
 )
-from custom_components.train_tracker.models import TrainService
+from custom_components.train_tracker.models import CallingPoint, TrainService
 from custom_components.train_tracker.rail_api import (
+    RailApiError,
     RailDataClient,
     find_staff_service_by_rid,
     parse_departure_board,
@@ -340,6 +342,75 @@ async def test_next_departures_fetches_second_page_when_arrivals_fill_the_first(
     assert [svc.service_id for svc in services] == [f"dep{minute}" for minute in range(1, 10)]
 
 
+async def test_onward_trains_are_looked_up_from_when_each_train_arrives(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    now = datetime(2027, 1, 3, 13, 40)
+    monkeypatch.setattr(rail_api, "_now_uk", lambda: now)
+
+    def row(name: str, to_crs: str, dep: int, arr: int) -> dict[str, Any]:
+        std, sta = ((now + timedelta(minutes=m)).isoformat() for m in (dep, arr))
+        return {"rid": name, "std": std, "subsequentLocations": [{"crs": to_crs, "sta": sta}]}
+
+    # One train an hour to Woking, then one every 4 minutes to Waterloo
+    boards = {
+        "ASN": [row("first", "WOK", 18, 31), row("second", "WOK", 78, 91)],
+        "WOK": [row(f"onward{minute}", "WAT", minute, minute + 30) for minute in range(0, 180, 4)],
+    }
+    lookups: list[str] = []
+
+    async def fake_get_json(url: str, api_key: str, params: dict[str, Any]) -> dict[str, Any]:
+        station, board_time = url.split("/")[-2:]
+        start = datetime.strptime(board_time, "%Y%m%dT%H%M%S")
+        lookups.append(f"{station} to {params['filterCRS']} from {start:%H:%M}")
+        rows = [] if params["filterCRS"] == "WYB" else boards[station]
+        upcoming = [r for r in rows if r["std"] >= start.isoformat()]
+        return {"trainServices": upcoming[: params["numRows"]]}
+
+    client = RailDataClient(session=None, departures_api_key="key")  # type: ignore[arg-type]
+    monkeypatch.setattr(client, "_get_json", fake_get_json)
+
+    to_woking, onward = await client.async_get_legs("ASN", "WOK", "WAT")
+    assert [svc.service_id for svc in to_woking] == ["first", "second"]
+    assert lookups == ["ASN to WOK from 13:40", "WOK to WAT from 14:11", "WOK to WAT from 15:11"]
+    # The 10 trains after each arrival
+    assert [svc.service_id for svc in onward] == [
+        f"onward{minute}" for minute in (*range(32, 72, 4), *range(92, 132, 4))
+    ]
+
+    # Nothing goes to Weybridge that day, so there's no need to look any further
+    lookups.clear()
+    assert await client.async_get_legs("ASN", "WYB", "WAT") == ([], [])
+    assert lookups == ["ASN to WYB from 13:40"]
+
+
+async def test_failed_onward_lookup_keeps_the_trains_already_found(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(rail_api, "_now_uk", lambda: datetime(2027, 1, 3, 13, 40))
+
+    def train(board: str, dep: str, to_crs: str, arr: str) -> TrainService:
+        stops = [CallingPoint(board, board, st=dep), CallingPoint(to_crs, to_crs, st=arr)]
+        return TrainService(
+            dep, board, board, to_crs, to_crs, std=dep, calling_points=stops, board_crs=board
+        )
+
+    to_woking = [train("ASN", "13:58", "WOK", "14:11"), train("ASN", "14:58", "WOK", "15:11")]
+    onward = [train("WOK", "14:16", "WAT", "14:45")]
+    failure = RailApiError("timed out")
+    client = RailDataClient(session=None, departures_api_key="key")  # type: ignore[arg-type]
+
+    monkeypatch.setattr(
+        client, "async_get_departures", AsyncMock(side_effect=[to_woking, onward, failure])
+    )
+    assert await client.async_get_legs("ASN", "WOK", "WAT") == (to_woking, onward)
+
+    # With no onward trains at all, it's an error and the last good update stays on screen
+    monkeypatch.setattr(client, "async_get_departures", AsyncMock(side_effect=[to_woking, failure]))
+    with pytest.raises(RailApiError):
+        await client.async_get_legs("ASN", "WOK", "WAT")
+
+
 def test_live_trains_station_list_has_real_unique_codes() -> None:
     js = Path(rail_api.__file__).parent.joinpath("frontend", "stations.js")
     pairs = re.findall(r'^  \["(.*?)", "(.*?)"\],$', js.read_text(encoding="utf-8"), flags=re.M)
@@ -353,7 +424,7 @@ def test_live_trains_station_list_has_real_unique_codes() -> None:
     assert stations["ASN"] == "Addlestone"
 
     # The stations used for GPS matching have the same codes
-    assert {*PRIMARY_CORRIDOR_CRS, *FALLBACK_CORRIDOR_CRS} <= STATIONS.keys()
+    assert {*MAIN_LINE_CRS, *STAINES_LINE_CRS} <= STATIONS.keys()
     for crs, (name, _, _) in STATIONS.items():
         assert stations[crs].startswith(name)
 

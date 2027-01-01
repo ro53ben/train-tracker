@@ -1003,8 +1003,8 @@ class TrainTrackerPanel extends HTMLElement {
                 <input name="primary_via" maxlength="3" value="${this._escape(s.primary_via)}" />
               </label>
               <label class="field">
-                <span>Fallback Interchange CRS (blank = direct)</span>
-                <input name="fallback_via" maxlength="3" value="${this._escape(s.fallback_via)}" />
+                <span>Fallback Interchange CRS codes, in order (e.g. WOK, VIR)</span>
+                <input name="fallback_via" pattern="[A-Za-z]{3}([, ]+[A-Za-z]{3})*[, ]*" title="Three-letter station codes, e.g. WOK, VIR" value="${this._escape(s.fallback_via)}" />
               </label>
               <label class="field">
                 <span>Approach Radius (m)</span>

@@ -54,6 +54,7 @@ from .const import (
     DEFAULT_SHORT_FORM_COACHES,
     DEFAULT_WORK_STATION,
     DOMAIN,
+    parse_crs_list,
 )
 from .rail_api import RailApiAuthError, RailApiError, RailDataClient
 
@@ -116,7 +117,7 @@ class TrainTrackerConfigFlow(ConfigFlow, domain=DOMAIN):
                 home = str(user_input.get(CONF_HOME_STATION, DEFAULT_HOME_STATION)).strip().upper()
                 work = str(user_input.get(CONF_WORK_STATION, DEFAULT_WORK_STATION)).strip().upper()
                 primary_via = str(user_input.get(CONF_PRIMARY_VIA) or "").strip().upper()
-                fallback_via = str(user_input.get(CONF_FALLBACK_VIA) or "").strip().upper()
+                fallback_via = ", ".join(parse_crs_list(user_input.get(CONF_FALLBACK_VIA)))
                 commuter_name = (
                     str(user_input.get(CONF_COMMUTER_NAME) or DEFAULT_COMMUTER_NAME).strip()
                 )
@@ -234,9 +235,13 @@ class TrainTrackerOptionsFlow(OptionsFlow):
     ) -> ConfigFlowResult:
         """Manage user commute profile and tuning options."""
         if user_input is not None:
-            for key in (CONF_HOME_STATION, CONF_WORK_STATION, CONF_PRIMARY_VIA, CONF_FALLBACK_VIA):
+            for key in (CONF_HOME_STATION, CONF_WORK_STATION, CONF_PRIMARY_VIA):
                 if key in user_input and isinstance(user_input[key], str):
                     user_input[key] = user_input[key].strip().upper()
+            if CONF_FALLBACK_VIA in user_input:
+                user_input[CONF_FALLBACK_VIA] = ", ".join(
+                    parse_crs_list(user_input[CONF_FALLBACK_VIA])
+                )
             if CONF_COMMUTER_NAME in user_input:
                 user_input[CONF_COMMUTER_NAME] = str(user_input[CONF_COMMUTER_NAME]).strip()
 

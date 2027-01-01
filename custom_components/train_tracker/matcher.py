@@ -6,8 +6,8 @@ import math
 from datetime import datetime
 
 from .const import (
-    FALLBACK_CORRIDOR_CRS,
-    PRIMARY_CORRIDOR_CRS,
+    MAIN_LINE_CRS,
+    STAINES_LINE_CRS,
     STATIONS,
     station_coords,
 )
@@ -135,7 +135,7 @@ def guess_train_from_gps(
     """Score candidate JourneyOptions against GPS fixes and return the most likely train.
 
     Lower score is better. Combines:
-      1. Corridor fit (primary WYB corridor vs fallback VIR corridor) for fixes > 2.5km from origin.
+      1. Which line the fixes follow (main line or Staines line) once > 5km from origin.
       2. Spatio-temporal match when a fix is within 2.5km of a calling point on the train.
       3. Departure timing match relative to when the commuter left origin_crs.
     """
@@ -163,7 +163,7 @@ def guess_train_from_gps(
 
     ref_time = depart_fix.timestamp if depart_fix else now
 
-    # Determine whether post-departure fixes clearly favour primary vs fallback corridor
+    # Determine whether post-departure fixes clearly favour the main line or the Staines line
     # (only distinguishable once past Clapham Junction, i.e., > 5km from Waterloo)
     far_fixes = [
         f
@@ -191,11 +191,11 @@ def guess_train_from_gps(
         else:
             score += 20.0
 
-        # 2. Corridor geometry score (primary WYB vs fallback VIR)
+        # 2. Line geometry score (main line vs Staines line)
         if far_fixes:
-            is_fallback = opt.corridor == "fallback" or svc.calls_at("VIR") or svc.calls_at("SNS")
-            corridor_pts = FALLBACK_CORRIDOR_CRS if is_fallback else PRIMARY_CORRIDOR_CRS
-            other_pts = PRIMARY_CORRIDOR_CRS if is_fallback else FALLBACK_CORRIDOR_CRS
+            on_staines_line = svc.calls_at("SNS") or svc.calls_at("VIR")
+            corridor_pts = STAINES_LINE_CRS if on_staines_line else MAIN_LINE_CRS
+            other_pts = MAIN_LINE_CRS if on_staines_line else STAINES_LINE_CRS
             own_dist = sum(
                 _corridor_min_distance_m(f.latitude, f.longitude, corridor_pts) for f in far_fixes
             ) / len(far_fixes)

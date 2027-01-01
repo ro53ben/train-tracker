@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import re
+
 DOMAIN = "train_tracker"
 
 # Rail Data Marketplace (Darwin LDBSVWS Staff / LDBWS Public REST) defaults
@@ -47,7 +49,7 @@ DEFAULT_COMMUTER_NAME = "Ben"
 DEFAULT_HOME_STATION = "ASN"
 DEFAULT_WORK_STATION = "WAT"
 DEFAULT_PRIMARY_VIA = "WYB"
-DEFAULT_FALLBACK_VIA = "VIR"
+DEFAULT_FALLBACK_VIA = "WOK, VIR"  # Addlestone's Sunday trains go to WOK instead of WYB
 
 DEFAULT_APPROACH_RADIUS_M = 1800  # metres from WAT to trigger approach prompt
 DEFAULT_RESPONSE_TIMEOUT_MIN = 8  # minutes before GPS auto-guess kicks in
@@ -150,14 +152,25 @@ DEFAULT_MILESTONE_STATIONS: tuple[str, ...] = (
     "VXH",
     "SUR",
     "WYB",
+    "WOK",
     "VIR",
     "CHY",
     "ASN",
 )
 
-# Corridor waypoints used by GPS matcher to distinguish primary (WYB) vs fallback (VIR)
-PRIMARY_CORRIDOR_CRS: tuple[str, ...] = ("WAT", "VXH", "CLJ", "SUR", "ESH", "WAL", "WYB", "ASN")
-FALLBACK_CORRIDOR_CRS: tuple[str, ...] = (
+# The two lines out of Waterloo, used to tell from GPS which one a train took
+MAIN_LINE_CRS: tuple[str, ...] = (
+    "WAT",
+    "VXH",
+    "CLJ",
+    "SUR",
+    "ESH",
+    "WAL",
+    "WYB",
+    "WOK",
+    "ASN",
+)
+STAINES_LINE_CRS: tuple[str, ...] = (
     "WAT",
     "VXH",
     "CLJ",
@@ -171,6 +184,11 @@ FALLBACK_CORRIDOR_CRS: tuple[str, ...] = (
     "CHY",
     "ASN",
 )
+
+
+def parse_crs_list(value: str | None) -> tuple[str, ...]:
+    """Split a setting like "wok, vir" into ("WOK", "VIR")."""
+    return tuple(dict.fromkeys(re.findall(r"[A-Z]+", (value or "").upper())))
 
 
 def station_name(crs: str) -> str:

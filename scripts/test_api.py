@@ -41,7 +41,7 @@ async def main() -> None:
         raise SystemExit(1)
 
     origin, dest = ("WAT", "ASN") if args.direction == "homebound" else ("ASN", "WAT")
-    primary_via, fallback_via = "WYB", "VIR"
+    interchanges = ("WYB", "WOK", "VIR")
 
     async with aiohttp.ClientSession() as session:
         client_kwargs = {
@@ -52,24 +52,16 @@ async def main() -> None:
         if args.dep_url:
             client_kwargs["departures_url"] = args.dep_url
         client = RailDataClient(**client_kwargs)
-        o2p, p2d, o2f, f2d, direct = await asyncio.gather(
-            client.async_get_departures(origin, filter_crs=primary_via, num_rows=12),
-            client.async_get_departures(primary_via, filter_crs=dest, num_rows=12),
-            client.async_get_departures(origin, filter_crs=fallback_via, num_rows=10),
-            client.async_get_departures(fallback_via, filter_crs=dest, num_rows=10),
+        direct, *legs = await asyncio.gather(
             client.async_get_departures(origin, filter_crs=dest, num_rows=10),
+            *(client.async_get_legs(origin, via, dest) for via in interchanges),
         )
 
         rec = build_route_recommendation(
             direction=args.direction,
             origin_crs=origin,
             destination_crs=dest,
-            primary_via=primary_via,
-            fallback_via=fallback_via,
-            origin_to_primary=o2p,
-            primary_to_dest=p2d,
-            origin_to_fallback=o2f,
-            fallback_to_dest=f2d,
+            interchanges=dict(zip(interchanges, legs, strict=True)),
             direct_services=direct,
         )
 

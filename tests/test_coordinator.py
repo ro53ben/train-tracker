@@ -20,8 +20,9 @@ from custom_components.train_tracker.const import (
 )
 from custom_components.train_tracker.coordinator import TrainTrackerCoordinator
 from custom_components.train_tracker.models import CallingPoint, TrainService
+from custom_components.train_tracker.rail_api import RailDataClient
 
-TIMETABLE = {
+WEEKDAY = {
     # To work: Addlestone, change at Weybridge, Waterloo
     "asn_1534": [("ASN", "15:34"), ("WYB", "15:39")],
     "wyb_1543": [("WYB", "15:43"), ("SUR", "15:54"), ("WAT", "16:21")],
@@ -35,19 +36,35 @@ TIMETABLE = {
     "wyb_1825": [("WYB", "18:25"), ("ASN", "18:29")],
 }
 
+# On Sundays and some bank holidays, Addlestone's trains go to Woking instead of Weybridge
+SUNDAY = {
+    # To work
+    "asn_1558": [("ASN", "15:58"), ("WOK", "16:11")],
+    "wok_1616": [("WOK", "16:16"), ("SUR", "16:38"), ("WAT", "17:05")],
+    "wok_1625": [("WOK", "16:25"), ("WAT", "16:54")],  # overtakes the 16:16
+    "wok_1652": [("WOK", "16:52"), ("ASN", "17:04"), ("SNS", "17:30"), ("WAT", "18:13")],
+    "wok_1655": [("WOK", "16:55"), ("WAT", "17:24")],
+    # Home again
+    "wat_1735": [("WAT", "17:35"), ("SUR", "17:53"), ("WYB", "18:06")],
+    "wat_1750": [("WAT", "17:50"), ("VIR", "18:42"), ("ASN", "18:58"), ("WOK", "19:15")],
+    "wat_1807": [("WAT", "18:07"), ("WOK", "18:33")],
+    "wok_1852": [("WOK", "18:52"), ("ASN", "19:04")],
+}
 
-class FakeRail:
-    """Runs trains to TIMETABLE, plus any delay in minutes set by a test."""
+
+class FakeRail(RailDataClient):
+    """Runs trains to a timetable, plus any delay in minutes set by a test."""
 
     has_service_details_key = True
 
-    def __init__(self, ha: Any) -> None:
+    def __init__(self, ha: Any, timetable: dict[str, list[tuple[str, str]]]) -> None:
         self._ha = ha
+        self._timetable = timetable
         self.delays: dict[str, int] = {}
 
     def _service(self, train: str, board_crs: str) -> TrainService:
         stops = []
-        for crs, scheduled in TIMETABLE[train]:
+        for crs, scheduled in self._timetable[train]:
             due = self._ha.time(scheduled) + timedelta(minutes=self.delays.get(train, 0))
             gone = due <= self._ha.now
             hhmm = f"{due:%H:%M}"
@@ -77,17 +94,19 @@ class FakeRail:
         )
 
     async def async_get_departures(
-        self, crs: str, filter_crs: str | None = None, num_rows: int = 10
+        self, crs: str, filter_crs: str | None = None, num_rows: int = 10, time_offset: int = 0
     ) -> list[TrainService]:
+        start = self._ha.now + timedelta(minutes=time_offset)
         services = [
             self._service(train, crs)
-            for train, stops in TIMETABLE.items()
+            for train, stops in self._timetable.items()
             if crs in dict(stops[:-1])
         ]
         upcoming = [
             svc
             for svc in services
             if not svc.calling_point(crs).has_passed
+            and start <= self._ha.time(svc.calling_point(crs).et) <= start + timedelta(hours=2)
             and (not filter_crs or svc.calls_at(filter_crs))
         ]
         return sorted(upcoming, key=lambda svc: svc.std)[:num_rows]
@@ -99,7 +118,7 @@ class FakeRail:
 class Tracker:
     """One commuter's coordinator, driven by the clock, their phone's GPS and button taps."""
 
-    def __init__(self, ha: Any) -> None:
+    def __init__(self, ha: Any, timetable: Any = WEEKDAY, **settings: str) -> None:
         self.ha = ha
         self.sent: list[tuple[str, dict[str, Any]]] = []
         self._tasks: list[Any] = []
@@ -115,11 +134,12 @@ class Tracker:
             "primary_via": "WYB",
             "commuter_notify_service": "notify.commuter",
             "partner_notify_service": "notify.partner",
+            **settings,
         }
         self.coordinator = TrainTrackerCoordinator(
             hass, SimpleNamespace(entry_id="entry", data=config, options={})
         )
-        self.coordinator.client = self.rail = FakeRail(ha)
+        self.coordinator.client = self.rail = FakeRail(ha, timetable)
 
     async def _notify(self, domain: str, service: str, data: Any, blocking: bool) -> None:
         self.sent.append((service, data))
@@ -183,7 +203,7 @@ class Tracker:
         await self.coordinator.async_force_refresh_both()
         homebound = direction == DIRECTION_HOMEBOUND
         rec = self.coordinator.homebound_rec if homebound else self.coordinator.outbound_rec
-        option = next(o for o in rec.options if o.leg1.service_id == train and o.leg2)
+        option = next(o for o in rec.options if o.leg1.service_id == train and o.is_viable)
         assert await self.coordinator.async_select_option_by_id(option.option_id, direction)
 
     async def travel_to_work_until_asked(self) -> str:
@@ -345,3 +365,47 @@ async def test_delay_repay_judges_a_quick_return_on_its_own_times(tracker: Track
     await tracker.at("17:07", "17:16")
     assert tracker.status == STATE_ARRIVED
     assert tracker.delay_repay == []
+
+
+@pytest.fixture
+def sunday(ha: Any) -> Tracker:
+    return Tracker(ha, SUNDAY, fallback_via="wok, VIR")
+
+
+async def test_sunday_route_is_via_woking_and_not_disrupted(sunday: Tracker) -> None:
+    await sunday.at("15:40")
+    to_work = sunday.coordinator.outbound_rec
+    assert to_work.headline == "Via Woking is fastest (dep 15:58, arr 16:54)"
+    assert to_work.primary_disrupted is False
+
+    # Trains still run from Waterloo to Weybridge, but nothing goes on to Addlestone
+    await sunday.at("17:30")
+    home = sunday.coordinator.homebound_rec
+    assert [
+        (o.leg1.std, o.route_label, o.corridor, o.destination_arrival) for o in home.options
+    ] == [
+        ("17:50", "Direct via Virginia Water", "direct", "18:58"),
+        ("18:07", "Via Woking", "primary", "19:04"),
+        ("17:35", "Via Weybridge (to WYB only)", "fallback", None),
+    ]
+    assert home.primary_disrupted is False
+
+
+@pytest.mark.parametrize(
+    ("train", "route", "arrives"),
+    [("wat_1807", "via Woking", "19:04"), ("wat_1750", "via Virginia Water", "18:58")],
+)
+async def test_sunday_journey_home(sunday: Tracker, train: str, route: str, arrives: str) -> None:
+    await sunday.pick("17:45", train, DIRECTION_HOMEBOUND)
+    await sunday.at("18:34", "18:53", arrives)
+    started, *_, arrived = sunday.messages("partner")
+    assert f"from London Waterloo ({route}), due at Addlestone at {arrives}." in started
+    assert arrived == f"Ben's train has arrived at Addlestone ({arrives})."
+
+
+async def test_missed_connection_at_woking_never_goes_back_to_addlestone(sunday: Tracker) -> None:
+    await sunday.pick("15:50", "asn_1558", DIRECTION_OUTBOUND)
+    await sunday.at("16:12")
+    sunday.ha.now = sunday.ha.time("16:26")
+    await sunday.coordinator.async_handle_missed_connection()
+    assert "1. 16:55 P1 → arr 17:24" in sunday.messages("commuter")[-1]

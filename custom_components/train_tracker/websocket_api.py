@@ -47,6 +47,7 @@ from .const import (
     DIRECTION_HOMEBOUND,
     DIRECTION_OUTBOUND,
     DOMAIN,
+    parse_crs_list,
 )
 from .coordinator import TrainTrackerCoordinator
 from .delay_repay import (
@@ -386,7 +387,7 @@ async def ws_save_user_settings(
         CONF_HOME_STATION: home,
         CONF_WORK_STATION: work,
         CONF_PRIMARY_VIA: str(raw.get(CONF_PRIMARY_VIA) or "").strip().upper(),
-        CONF_FALLBACK_VIA: str(raw.get(CONF_FALLBACK_VIA) or "").strip().upper(),
+        CONF_FALLBACK_VIA: ", ".join(parse_crs_list(raw.get(CONF_FALLBACK_VIA))),
         CONF_APPROACH_RADIUS_M: max(300, min(5000, int(raw.get(CONF_APPROACH_RADIUS_M, 1800)))),
         CONF_RESPONSE_TIMEOUT_MIN: max(2, min(30, int(raw.get(CONF_RESPONSE_TIMEOUT_MIN, 8)))),
         CONF_MIN_CHANGE_SEC: max(60, min(600, int(raw.get(CONF_MIN_CHANGE_SEC, 120)))),

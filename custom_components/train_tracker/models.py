@@ -148,7 +148,22 @@ class TrainService:
 
     def calls_at(self, crs: str) -> bool:
         """Return True if this service calls at `crs` at or after board_crs."""
-        return self.calling_point_after_board(crs) is not None
+        cp = self.calling_point_after_board(crs)
+        return cp is not None and not cp.is_cancelled
+
+    def calls_before(self, crs: str, end_crs: str) -> bool:
+        """Return True if this service calls at `crs` between board_crs and `end_crs`."""
+        for cp in self.calling_points_from_board()[1:]:
+            if cp.crs.upper() == end_crs.upper():
+                break
+            if cp.crs.upper() == crs.upper() and not cp.is_cancelled:
+                return True
+        return False
+
+    def arrival_at(self, crs: str) -> str | None:
+        """Return when this service gets to `crs` (HH:MM), or None if it doesn't call there."""
+        cp = self.calling_point_after_board(crs)
+        return cp.effective_time_str if cp and not cp.is_cancelled else None
 
     def is_short_formed(self, threshold: int = DEFAULT_SHORT_FORM_COACHES) -> bool:
         """Return True if carriage count is known and at or below short-form threshold."""
@@ -221,7 +236,7 @@ class JourneyOption:
 
     option_id: str  # Stable ID for UI / notification selection
     route_label: str  # e.g. "Via Weybridge", "Via Virginia Water", "Direct"
-    corridor: str  # "primary" | "fallback" | "direct"
+    corridor: str  # "primary" (through today's main interchange) | "fallback" | "direct"
     leg1: TrainService
     leg2: TrainService | None = None
     interchange_crs: str | None = None
@@ -281,7 +296,7 @@ class JourneyOption:
 
 @dataclass(slots=True)
 class RouteRecommendation:
-    """Comparison and recommendation across primary and fallback corridors."""
+    """Comparison and recommendation across every route to the destination."""
 
     direction: str
     origin_crs: str
