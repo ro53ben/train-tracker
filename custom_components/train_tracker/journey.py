@@ -14,7 +14,6 @@ from .const import (
     DEFAULT_DOOR_CLOSE_SEC,
     DEFAULT_MILESTONE_STATIONS,
     DEFAULT_MIN_CHANGE_SEC,
-    DEFAULT_SHORT_FORM_COACHES,
     DIRECTION_HOMEBOUND,
     LOCK_CONFIRMED,
     LOCK_GPS_GUESSED,
@@ -24,7 +23,12 @@ from .const import (
     STATE_TRACKING,
     station_name,
 )
-from .matcher import guess_train_from_gps, has_departed_station, is_approaching_station
+from .matcher import (
+    guess_train_from_gps,
+    has_departed_station,
+    is_approaching_station,
+    is_heading_to_station,
+)
 from .models import GpsFix, JourneyOption, JourneyState, TrainService
 from .routing import (
     compute_delay_minutes,
@@ -77,7 +81,6 @@ class JourneyEngine:
         min_change_sec: int = DEFAULT_MIN_CHANGE_SEC,
         door_close_sec: int = DEFAULT_DOOR_CLOSE_SEC,
         delay_alert_min: int = DEFAULT_DELAY_ALERT_MIN,
-        short_form_coaches: int = DEFAULT_SHORT_FORM_COACHES,
         milestone_stations: tuple[str, ...] = DEFAULT_MILESTONE_STATIONS,
     ) -> None:
         self.commuter_name = commuter_name
@@ -89,7 +92,6 @@ class JourneyEngine:
         self.min_change_sec = min_change_sec
         self.door_close_sec = door_close_sec
         self.delay_alert_min = delay_alert_min
-        self.short_form_coaches = short_form_coaches
         self.milestone_stations = tuple(s.upper() for s in milestone_stations)
 
         self.state = JourneyState(destination_crs=self.home_station)
@@ -788,8 +790,8 @@ class JourneyEngine:
         """Format coach count label for notifications (highlighting short formations)."""
         if not svc.coaches:
             return ""
-        if svc.is_short_formed(self.short_form_coaches):
-            return f"short-formed: {svc.coaches} coaches"
+        if svc.is_short_formed:
+            return f"short-formed: {svc.coaches} coaches, usually {svc.usual_coaches}"
         return f"{svc.coaches} coaches"
 
     def _check_service_short_formed(
@@ -801,7 +803,7 @@ class JourneyEngine:
         interchange_crs: str | None = None,
     ) -> NotificationEvent | None:
         """Emit a one-time prior warning if `svc` is short-formed."""
-        if svc.is_cancelled or not svc.is_short_formed(self.short_form_coaches):
+        if svc.is_cancelled or not svc.is_short_formed:
             return None
         if svc.service_id in self.state.sent_short_form_alerts:
             return None
@@ -812,14 +814,15 @@ class JourneyEngine:
             msg = (
                 f"Prior warning: the {svc.std} connecting train at "
                 f"{station_name(interchange_crs)} to {svc.destination_name} "
-                f"is short-formed ({svc.coaches} coaches)."
+                f"is short-formed ({svc.coaches} coaches, usually {svc.usual_coaches})."
             )
         else:
             board_name = station_name(svc.board_crs or self.work_station)
             title = f"Short-Formed Train ({svc.coaches} coaches)"
             msg = (
                 f"Prior warning: the {svc.std} from {board_name} to "
-                f"{svc.destination_name} is short-formed ({svc.coaches} coaches)."
+                f"{svc.destination_name} is short-formed "
+                f"({svc.coaches} coaches, usually {svc.usual_coaches})."
             )
         self._log_event(ts, "commuter", msg)
         return NotificationEvent(
@@ -852,6 +855,26 @@ class JourneyEngine:
                 events.append(e2)
         return events
 
+    def evaluate_station_short_formations(
+        self,
+        options: list[JourneyOption],
+        *,
+        now: datetime,
+    ) -> list[NotificationEvent]:
+        """Warn about short trains on the way to the home station, before one is chosen.
+
+        A chosen journey warns about its own trains, and the prompt for the way home lists
+        coach numbers, so nothing else needs warning about.
+        """
+        if self.state.status != STATE_IDLE or not is_heading_to_station(
+            self._gps_history,
+            self.home_station,
+            now=now,
+            radius_m=float(self.approach_radius_m),
+        ):
+            return []
+        return self.evaluate_corridor_short_formations(options, now=now, horizon_minutes=30)
+
     def evaluate_corridor_short_formations(
         self,
         options: list[JourneyOption],
@@ -874,7 +897,7 @@ class JourneyEngine:
             for svc, is_conn in ((opt.leg1, False), (opt.leg2, True)):
                 if svc is None or svc.is_cancelled:
                     continue
-                if not svc.is_short_formed(self.short_form_coaches):
+                if not svc.is_short_formed:
                     continue
                 if svc.service_id in self.state.sent_short_form_alerts:
                     continue
@@ -888,7 +911,7 @@ class JourneyEngine:
                 )
                 lines.append(
                     f"• {svc.std} from {board_label} to {svc.destination_name}: "
-                    f"only {svc.coaches} coaches"
+                    f"{svc.coaches} coaches, usually {svc.usual_coaches}"
                 )
 
         if not lines:

@@ -409,3 +409,23 @@ async def test_missed_connection_at_woking_never_goes_back_to_addlestone(sunday:
     sunday.ha.now = sunday.ha.time("16:26")
     await sunday.coordinator.async_handle_missed_connection()
     assert "1. 16:55 P1 → arr 17:24" in sunday.messages("commuter")[-1]
+
+
+async def test_tracked_train_is_flagged_when_shorter_than_on_earlier_days(
+    tracker: Tracker,
+) -> None:
+    # The fake trains all have 10 coaches, so say this one usually has 12
+    days = {f"2026-05-0{day}": 12 for day in (1, 2, 3)}
+    tracker.ha.saved["train_tracker_train_lengths"] = json.dumps({"ASN|15:34|WYB|weekday": days})
+
+    await tracker.pick("15:30", "asn_1534", DIRECTION_OUTBOUND)
+    await tracker.at("15:32")
+
+    assert tracker.coordinator.engine.state.active_service.is_short_formed
+    warnings = [m for m in tracker.messages("commuter") if "short-formed" in m]
+    assert warnings == [
+        "Prior warning: the 15:34 from Addlestone to Weybridge is short-formed "
+        "(10 coaches, usually 12)."
+    ]
+    learnt = json.loads(tracker.ha.saved["train_tracker_train_lengths"])
+    assert learnt["WYB|15:43|WAT|weekday"] == {"2026-05-04": 10}

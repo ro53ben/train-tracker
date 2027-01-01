@@ -42,7 +42,6 @@ from .const import (
     CONF_RESPONSE_TIMEOUT_MIN,
     CONF_SERVICE_DETAILS_API_KEY,
     CONF_SERVICE_DETAILS_URL,
-    CONF_SHORT_FORM_COACHES,
     CONF_TRACKER_ENTITY,
     CONF_WORK_STATION,
     DEFAULT_APPROACH_RADIUS_M,
@@ -58,7 +57,6 @@ from .const import (
     DEFAULT_MORNING_START_HOUR,
     DEFAULT_RESPONSE_TIMEOUT_MIN,
     DEFAULT_SERVICE_DETAILS_URL,
-    DEFAULT_SHORT_FORM_COACHES,
     DEFAULT_WORK_STATION,
     DIRECTION_HOMEBOUND,
     DIRECTION_OUTBOUND,
@@ -82,6 +80,7 @@ from .models import GpsFix, JourneyOption, JourneyState, RouteRecommendation, Tr
 from .notifications import NotificationDispatcher
 from .rail_api import RailApiError, RailDataClient
 from .routing import build_route_recommendation
+from .train_lengths import get_train_lengths
 
 _LOGGER = logging.getLogger(__name__)
 
@@ -137,9 +136,6 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         self.tracker_entity: str = cfg.get(CONF_TRACKER_ENTITY, "")
         self.min_change_sec: int = int(cfg.get(CONF_MIN_CHANGE_SEC, DEFAULT_MIN_CHANGE_SEC))
         self.door_close_sec: int = int(cfg.get(CONF_DOOR_CLOSE_SEC, DEFAULT_DOOR_CLOSE_SEC))
-        self.short_form_coaches: int = int(
-            cfg.get(CONF_SHORT_FORM_COACHES, DEFAULT_SHORT_FORM_COACHES)
-        )
         self.morning_start_hour: int = int(
             cfg.get(CONF_MORNING_START_HOUR, DEFAULT_MORNING_START_HOUR)
         )
@@ -171,7 +167,6 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             min_change_sec=self.min_change_sec,
             door_close_sec=self.door_close_sec,
             delay_alert_min=int(cfg.get(CONF_DELAY_ALERT_MIN, DEFAULT_DELAY_ALERT_MIN)),
-            short_form_coaches=self.short_form_coaches,
         )
 
         self.notifier = NotificationDispatcher(
@@ -181,6 +176,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             entry_id=entry.entry_id,
         )
 
+        self.train_lengths = get_train_lengths(hass)
         self.homebound_rec: RouteRecommendation | None = None
         self.outbound_rec: RouteRecommendation | None = None
         self._last_board_fetch: datetime | None = None
@@ -472,18 +468,11 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
             events.extend(self._evaluate_prompt(now))
 
-            # Prior short-formed service warnings during active commute windows
+            # Short-formed warnings on the way to the station in the morning
             if self._in_morning_window(now) and self.outbound_rec:
                 events.extend(
-                    self.engine.evaluate_corridor_short_formations(
+                    self.engine.evaluate_station_short_formations(
                         self.outbound_rec.options,
-                        now=now,
-                    )
-                )
-            if self._in_evening_window(now) and self.homebound_rec:
-                events.extend(
-                    self.engine.evaluate_corridor_short_formations(
-                        self.homebound_rec.options,
                         now=now,
                     )
                 )
@@ -550,6 +539,9 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
             *(self.client.async_get_legs(origin, via, dest) for via in self.interchanges),
         )
 
+        boards = [direct, *(board for pair in legs for board in pair)]
+        await self.train_lengths.async_observe((svc for board in boards for svc in board), now)
+
         return build_route_recommendation(
             direction=direction,
             origin_crs=origin,
@@ -562,6 +554,17 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
     async def _async_refresh_service(
+        self,
+        service: TrainService,
+        **kwargs: Any,
+    ) -> TrainService | None:
+        """Refresh a tracked service, keeping its usual length."""
+        fresh = await self._async_fetch_service(service, **kwargs)
+        if fresh is not None and fresh.usual_coaches is None:
+            fresh.usual_coaches = service.usual_coaches
+        return fresh
+
+    async def _async_fetch_service(
         self,
         service: TrainService,
         *,
@@ -689,7 +692,6 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
                 "home_station_name": station_name(self.home_station),
                 "work_station": self.work_station,
                 "work_station_name": station_name(self.work_station),
-                "short_form_coaches": self.short_form_coaches,
                 "has_service_details_key": self.client.has_service_details_key,
             },
         }
@@ -804,6 +806,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         except Exception:  # noqa: BLE001
             await self.async_cancel_journey()
             return
+        await self.train_lengths.async_observe(services, dt_util.now())
 
         from .routing import diff_minutes
 

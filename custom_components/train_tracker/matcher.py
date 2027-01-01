@@ -87,6 +87,31 @@ def is_approaching_station(
     return True
 
 
+def is_heading_to_station(
+    fixes: list[GpsFix],
+    target_crs: str,
+    *,
+    now: datetime,
+    radius_m: float = 1800.0,
+) -> bool:
+    """Return True if the commuter has just arrived at target_crs, or is moving towards it.
+
+    Unlike is_approaching_station, standing still nearby doesn't count, as home can be
+    within the approach radius of the station.
+    """
+    if not fixes or (now - fixes[-1].timestamp).total_seconds() > 600:
+        return False
+    latest = distance_to_station_m(fixes[-1].latitude, fixes[-1].longitude, target_crs)
+    if latest is None or latest > radius_m:
+        return False
+    if latest <= 250.0:
+        return True
+    if len(fixes) < 2:
+        return False
+    previous = distance_to_station_m(fixes[-2].latitude, fixes[-2].longitude, target_crs)
+    return previous is not None and previous - latest >= 150.0
+
+
 def has_departed_station(
     fixes: list[GpsFix],
     origin_crs: str,

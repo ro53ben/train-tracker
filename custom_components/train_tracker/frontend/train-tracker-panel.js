@@ -123,7 +123,6 @@ class TrainTrackerPanel extends HTMLElement {
       min_change_sec: Number(fd.get("min_change_sec")),
       door_close_sec: Number(fd.get("door_close_sec")),
       delay_alert_min: Number(fd.get("delay_alert_min")),
-      short_form_coaches: Number(fd.get("short_form_coaches")),
       morning_start_hour: Number(fd.get("morning_start_hour")),
       morning_end_hour: Number(fd.get("morning_end_hour")),
       evening_start_hour: Number(fd.get("evening_start_hour")),
@@ -314,10 +313,10 @@ class TrainTrackerPanel extends HTMLElement {
       .replace(/"/g, "&quot;");
   }
 
-  _coachPill(coaches) {
+  _coachPill(svc) {
+    const coaches = svc?.coaches;
     if (!coaches || coaches <= 0) return "";
-    const shortMax = this._state?.config?.short_form_coaches ?? 5;
-    if (coaches <= shortMax) {
+    if (svc.is_short_formed) {
       return `<span class="badge badge-danger">${this._escape(coaches)} coaches • Short</span>`;
     }
     return `<span class="badge badge-muted">${this._escape(coaches)} coaches</span>`;
@@ -413,7 +412,7 @@ class TrainTrackerPanel extends HTMLElement {
           journey.destination_crs
         )}
             ${conn.platform ? `<span class="plat-pill">Plat ${this._escape(conn.platform)}</span>` : ""}
-            ${this._coachPill(conn.coaches)}
+            ${this._coachPill(conn)}
           </div>
           <div>${this._connBadge(
             journey.connection_status,
@@ -436,7 +435,7 @@ class TrainTrackerPanel extends HTMLElement {
                   ? `<span class="plat-pill">Plat ${this._escape(svc.platform)}</span>`
                   : ""
               }
-              ${this._coachPill(svc?.coaches)}
+              ${this._coachPill(svc)}
             </h2>
           </div>
           <div class="badges">
@@ -1025,10 +1024,6 @@ class TrainTrackerPanel extends HTMLElement {
               <label class="field">
                 <span>Partner Delay Alert (min)</span>
                 <input type="number" name="delay_alert_min" min="2" max="30" value="${this._escape(s.delay_alert_min)}" />
-              </label>
-              <label class="field">
-                <span>Short-Form Threshold (≤ coaches)</span>
-                <input type="number" name="short_form_coaches" min="2" max="8" value="${this._escape(s.short_form_coaches)}" />
               </label>
               <label class="field">
                 <span>Outbound Window (Start–End Hour)</span>

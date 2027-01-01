@@ -45,7 +45,6 @@
           "min_change_sec": "Minimum Platform Change Time (seconds)",
           "door_close_sec": "Door-Close Cutoff Before Departure (seconds)",
           "delay_alert_min": "Delay Threshold to Alert Partner (minutes)",
-          "short_form_coaches": "Short-Form Warning Threshold (coaches or fewer)",
           "morning_start_hour": "Morning Window Start Hour",
           "morning_end_hour": "Morning Window End Hour",
           "evening_start_hour": "Evening Window Start Hour",

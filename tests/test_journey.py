@@ -397,11 +397,11 @@ def test_last_passed_lateness_formatting_and_short_formed_prior_warnings() -> No
     # Negative signal-berth offsets clamp to +00:00 (trains don't depart early)
     assert format_lateness_text(-23) == "On time +00:00"
 
-    engine = JourneyEngine(short_form_coaches=5)
+    engine = JourneyEngine()
     opt = _make_homebound_option()
-    opt.leg1.coaches = 5  # Short-formed 5-coach train!
+    opt.leg1.coaches, opt.leg1.usual_coaches = 5, 10
     assert opt.leg2 is not None
-    opt.leg2.coaches = 10  # Normal 10-coach train
+    opt.leg2.coaches, opt.leg2.usual_coaches = 5, 5  # small, but always is
 
     # 1. Prior corridor warning fires once during commute window (30 min before departure)
     corridor_events = engine.evaluate_corridor_short_formations(
@@ -578,6 +578,23 @@ def test_morning_loop_leg1_originating_at_wat_does_not_prematurely_arrive() -> N
     assert engine.state.arrived_at == datetime(2026, 12, 31, 9, 22)
 
 
+def test_short_trains_are_only_flagged_on_the_way_to_the_station() -> None:
+    _, lat, lon = STATIONS["ASN"]
 
+    def warnings(*metres_away: int, minutes_old: int = 0) -> int:
+        engine = JourneyEngine()
+        option = _make_homebound_option()
+        option.leg1.coaches, option.leg1.usual_coaches = 5, 10
+        for metres in metres_away:
+            fix_time = datetime(2026, 5, 4, 17, 0)
+            engine.record_gps_fix(GpsFix(lat + metres / 111_320, lon, fix_time))
+        now = datetime(2026, 5, 4, 17, minutes_old)
+        return len(engine.evaluate_station_short_formations([option], now=now))
 
-
+    assert warnings() == 0
+    assert warnings(820) == 0  # at home
+    assert warnings(820, 840) == 0  # GPS drift
+    assert warnings(820, 500) == 1  # walking to the station
+    assert warnings(100) == 1  # at the station
+    assert warnings(500, 820) == 0  # walking away
+    assert warnings(820, 500, minutes_old=15) == 0

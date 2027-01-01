@@ -8,7 +8,6 @@ from typing import Any
 
 from .const import (
     CONN_DIRECT,
-    DEFAULT_SHORT_FORM_COACHES,
     DIRECTION_HOMEBOUND,
     LOCK_NONE,
     STATE_ARRIVED,
@@ -99,6 +98,7 @@ class TrainService:
     cancel_reason: str | None = None
     calling_points: list[CallingPoint] = field(default_factory=list)
     board_crs: str = ""  # Station CRS from which this service was queried
+    usual_coaches: int | None = None  # Learnt from earlier days; None until known
 
     @property
     def effective_departure(self) -> str | None:
@@ -165,9 +165,12 @@ class TrainService:
         cp = self.calling_point_after_board(crs)
         return cp.effective_time_str if cp and not cp.is_cancelled else None
 
-    def is_short_formed(self, threshold: int = DEFAULT_SHORT_FORM_COACHES) -> bool:
-        """Return True if carriage count is known and at or below short-form threshold."""
-        return self.coaches is not None and 1 <= self.coaches <= threshold
+    @property
+    def is_short_formed(self) -> bool:
+        """Return True if this train is shorter today than it usually is."""
+        if not self.coaches or not self.usual_coaches:
+            return False
+        return self.coaches < self.usual_coaches
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -185,6 +188,8 @@ class TrainService:
             "effective_departure": self.effective_departure,
             "platform": self.platform,
             "coaches": self.coaches,
+            "usual_coaches": self.usual_coaches,
+            "is_short_formed": self.is_short_formed,
             "operator": self.operator,
             "is_cancelled": self.is_cancelled,
             "status_text": self.status_text,
@@ -216,6 +221,7 @@ class TrainService:
             eta=data.get("eta"),
             platform=str(data["platform"]) if data.get("platform") is not None else None,
             coaches=coaches,
+            usual_coaches=data.get("usual_coaches"),
             operator=str(data.get("operator") or ""),
             rsid=data.get("rsid"),
             is_cancelled=bool(data.get("is_cancelled", False)),

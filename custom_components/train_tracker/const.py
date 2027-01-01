@@ -38,7 +38,6 @@ CONF_RESPONSE_TIMEOUT_MIN = "response_timeout_min"
 CONF_MIN_CHANGE_SEC = "min_change_sec"
 CONF_DOOR_CLOSE_SEC = "door_close_sec"
 CONF_DELAY_ALERT_MIN = "delay_alert_min"
-CONF_SHORT_FORM_COACHES = "short_form_coaches"
 CONF_EVENING_START_HOUR = "evening_start_hour"
 CONF_EVENING_END_HOUR = "evening_end_hour"
 CONF_MORNING_START_HOUR = "morning_start_hour"
@@ -57,7 +56,6 @@ DEFAULT_MIN_CHANGE_SEC = 120  # 2 minutes platform change time at WYB/VIR
 DEFAULT_DOOR_CLOSE_SEC = 30  # doors close 30s before scheduled departure
 DEFAULT_COMFORTABLE_MARGIN_SEC = 240  # >= 4 min is comfortable
 DEFAULT_DELAY_ALERT_MIN = 5  # alert Jo if ETA shifts >= 5 mins
-DEFAULT_SHORT_FORM_COACHES = 5  # <= 5 coaches on SWR (single unit) is short-formed
 
 DEFAULT_MORNING_START_HOUR = 6
 DEFAULT_MORNING_END_HOUR = 11

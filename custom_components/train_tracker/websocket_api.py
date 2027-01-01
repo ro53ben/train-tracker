@@ -28,7 +28,6 @@ from .const import (
     CONF_PRIMARY_VIA,
     CONF_RESPONSE_TIMEOUT_MIN,
     CONF_SERVICE_DETAILS_API_KEY,
-    CONF_SHORT_FORM_COACHES,
     CONF_TRACKER_ENTITY,
     CONF_WORK_STATION,
     DEFAULT_APPROACH_RADIUS_M,
@@ -42,7 +41,6 @@ from .const import (
     DEFAULT_MORNING_END_HOUR,
     DEFAULT_MORNING_START_HOUR,
     DEFAULT_RESPONSE_TIMEOUT_MIN,
-    DEFAULT_SHORT_FORM_COACHES,
     DEFAULT_WORK_STATION,
     DIRECTION_HOMEBOUND,
     DIRECTION_OUTBOUND,
@@ -331,9 +329,6 @@ def ws_get_user_settings(
                 CONF_MIN_CHANGE_SEC: int(cfg.get(CONF_MIN_CHANGE_SEC, DEFAULT_MIN_CHANGE_SEC)),
                 CONF_DOOR_CLOSE_SEC: int(cfg.get(CONF_DOOR_CLOSE_SEC, DEFAULT_DOOR_CLOSE_SEC)),
                 CONF_DELAY_ALERT_MIN: int(cfg.get(CONF_DELAY_ALERT_MIN, DEFAULT_DELAY_ALERT_MIN)),
-                CONF_SHORT_FORM_COACHES: int(
-                    cfg.get(CONF_SHORT_FORM_COACHES, DEFAULT_SHORT_FORM_COACHES)
-                ),
                 CONF_MORNING_START_HOUR: int(
                     cfg.get(CONF_MORNING_START_HOUR, DEFAULT_MORNING_START_HOUR)
                 ),
@@ -393,7 +388,6 @@ async def ws_save_user_settings(
         CONF_MIN_CHANGE_SEC: max(60, min(600, int(raw.get(CONF_MIN_CHANGE_SEC, 120)))),
         CONF_DOOR_CLOSE_SEC: max(0, min(90, int(raw.get(CONF_DOOR_CLOSE_SEC, 30)))),
         CONF_DELAY_ALERT_MIN: max(2, min(30, int(raw.get(CONF_DELAY_ALERT_MIN, 5)))),
-        CONF_SHORT_FORM_COACHES: max(2, min(8, int(raw.get(CONF_SHORT_FORM_COACHES, 5)))),
         CONF_MORNING_START_HOUR: max(4, min(11, int(raw.get(CONF_MORNING_START_HOUR, 6)))),
         CONF_MORNING_END_HOUR: max(7, min(14, int(raw.get(CONF_MORNING_END_HOUR, 11)))),
         CONF_EVENING_START_HOUR: max(12, min(20, int(raw.get(CONF_EVENING_START_HOUR, 15)))),

@@ -33,7 +33,6 @@ from .const import (
     CONF_RESPONSE_TIMEOUT_MIN,
     CONF_SERVICE_DETAILS_API_KEY,
     CONF_SERVICE_DETAILS_URL,
-    CONF_SHORT_FORM_COACHES,
     CONF_TRACKER_ENTITY,
     CONF_WORK_STATION,
     DEFAULT_APPROACH_RADIUS_M,
@@ -51,7 +50,6 @@ from .const import (
     DEFAULT_PRIMARY_VIA,
     DEFAULT_RESPONSE_TIMEOUT_MIN,
     DEFAULT_SERVICE_DETAILS_URL,
-    DEFAULT_SHORT_FORM_COACHES,
     DEFAULT_WORK_STATION,
     DOMAIN,
     parse_crs_list,
@@ -335,14 +333,6 @@ class TrainTrackerOptionsFlow(OptionsFlow):
                 ): selector.NumberSelector(
                     selector.NumberSelectorConfig(
                         min=2, max=30, step=1, unit_of_measurement="min", mode="box"
-                    )
-                ),
-                vol.Optional(
-                    CONF_SHORT_FORM_COACHES,
-                    default=cfg.get(CONF_SHORT_FORM_COACHES, DEFAULT_SHORT_FORM_COACHES),
-                ): selector.NumberSelector(
-                    selector.NumberSelectorConfig(
-                        min=2, max=8, step=1, unit_of_measurement="coaches", mode="box"
                     )
                 ),
                 vol.Optional(
