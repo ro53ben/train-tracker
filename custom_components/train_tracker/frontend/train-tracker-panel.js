@@ -529,6 +529,7 @@ class TrainTrackerPanel extends HTMLElement {
                 (arr ${this._escape(opt.interchange_arrival || "?")}) →
                 <strong>${this._escape(leg2.effective_departure || leg2.std)}</strong>
                 ${leg2.platform ? `<span class="plat-pill small">Plat ${this._escape(leg2.platform)}</span>` : ""}
+                ${this._coachPill(leg2)}
               </span>
               ${this._connBadge(
                 opt.connection_status,
@@ -558,6 +559,7 @@ class TrainTrackerPanel extends HTMLElement {
                 <div class="route-title">
                   <strong>${this._escape(opt.route_label)}</strong>
                   <span class="plat-pill">${this._escape(plat1)}</span>
+                  ${this._coachPill(leg1)}
                 </div>
                 <div class="route-sub">
                   To ${this._escape(leg1.destination_name)}
