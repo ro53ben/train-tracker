@@ -75,6 +75,7 @@ from .const import (
     station_name,
 )
 from .delay_repay import async_add_delay_repay_entry
+from .inbound import InboundFinder
 from .journey import JourneyEngine, NotificationEvent
 from .models import GpsFix, JourneyOption, JourneyState, RouteRecommendation, TrainService
 from .notifications import NotificationDispatcher
@@ -177,6 +178,7 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
         )
 
         self.train_lengths = get_train_lengths(hass)
+        self.inbound = InboundFinder(self.client)
         self.homebound_rec: RouteRecommendation | None = None
         self.outbound_rec: RouteRecommendation | None = None
         self._last_board_fetch: datetime | None = None
@@ -541,6 +543,13 @@ class TrainTrackerCoordinator(DataUpdateCoordinator[dict[str, Any]]):
 
         boards = [direct, *(board for pair in legs for board in pair)]
         await self.train_lengths.async_observe((svc for board in boards for svc in board), now)
+        if direction == DIRECTION_HOMEBOUND and legs and self.interchanges:
+            await self.inbound.async_attach(
+                legs[0][0],
+                origin_crs=origin,
+                via_crs=self.interchanges[0],
+                now=now,
+            )
 
         return build_route_recommendation(
             direction=direction,

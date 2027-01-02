@@ -15,7 +15,7 @@ from .const import (
     DEFAULT_SERVICE_DETAILS_URL,
     USER_AGENT,
 )
-from .models import CallingPoint, TrainService
+from .models import Association, CallingPoint, TrainService
 from .routing import diff_minutes
 
 _LOGGER = logging.getLogger(__name__)
@@ -418,6 +418,35 @@ class RailDataClient:
         return parse_service_details(payload, service_id=service_id, board_crs=board_crs)
 
 
+_LINK_CATEGORIES = frozenset({"Join", "Divide", "Linked-From", "Linked-To"})
+
+
+def _extract_associations(raw_locations: list[Any]) -> list[Association]:
+    """Darwin links to other services, at each location the service calls at."""
+    links: list[Association] = []
+    for loc in raw_locations:
+        if not isinstance(loc, dict):
+            continue
+        at_crs = str(loc.get("crs") or "").upper()
+        for item in loc.get("associations") or []:
+            if not isinstance(item, dict):
+                continue
+            category = str(item.get("category") or "")
+            rid = str(item.get("rid") or "")
+            if category not in _LINK_CATEGORIES or not rid:
+                continue
+            links.append(
+                Association(
+                    category=category,
+                    rid=rid,
+                    headcode=str(item.get("trainid") or ""),
+                    at_crs=at_crs,
+                    is_cancelled=str(item.get("isCancelled", "")).lower() == "true",
+                )
+            )
+    return links
+
+
 def _extract_calling_points(
     raw_groups: Any,
     *,
@@ -790,7 +819,7 @@ def parse_service_details(
                 if coaches is not None:
                     break
 
-        return TrainService(
+        service = TrainService(
             service_id=str(payload.get("rid") or service_id),
             origin_crs=origin_cp.crs,
             origin_name=origin_cp.location_name,
@@ -810,6 +839,8 @@ def parse_service_details(
             calling_points=all_points,
             board_crs=target_board,
         )
+        service.associations = _extract_associations(raw_locs)
+        return service
 
     crs = str(payload.get("crs") or "").upper()
     loc_name = str(payload.get("locationName") or crs)

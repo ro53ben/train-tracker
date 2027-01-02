@@ -313,6 +313,20 @@ class TrainTrackerPanel extends HTMLElement {
       .replace(/"/g, "&quot;");
   }
 
+  _inboundLine(svc) {
+    const inb = svc?.inbound;
+    if (!inb) return "";
+    const late = inb.lateness_sec;
+    let status;
+    if (inb.is_cancelled) status = "cancelled";
+    else if (late == null) status = inb.expected || "no update";
+    else if (late > 60) status = `${Math.round(late / 60)} min late`;
+    else status = "on time";
+    const cls = inb.is_cancelled || (late != null && late > 300) ? "badge-danger" : "badge-muted";
+    const from = inb.origin_name ? ` from ${this._escape(inb.origin_name)}` : "";
+    return `<span class="badge ${cls}">Inbound ${this._escape(inb.headcode || "train")}${from} at ${this._escape(inb.at_crs)}, ${this._escape(status)}</span>`;
+  }
+
   _coachPill(svc) {
     const coaches = svc?.coaches;
     if (!coaches || coaches <= 0) return "";
@@ -560,6 +574,7 @@ class TrainTrackerPanel extends HTMLElement {
                   <strong>${this._escape(opt.route_label)}</strong>
                   <span class="plat-pill">${this._escape(plat1)}</span>
                   ${this._coachPill(leg1)}
+                  ${this._inboundLine(leg1)}
                 </div>
                 <div class="route-sub">
                   To ${this._escape(leg1.destination_name)}

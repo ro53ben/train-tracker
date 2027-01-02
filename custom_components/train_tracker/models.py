@@ -99,6 +99,8 @@ class TrainService:
     calling_points: list[CallingPoint] = field(default_factory=list)
     board_crs: str = ""  # Station CRS from which this service was queried
     usual_coaches: int | None = None  # Learnt from earlier days; None until known
+    inbound: InboundLink | None = None  # Earlier working feeding this train, if Darwin links one
+    associations: list[Association] = field(default_factory=list)  # Darwin links, from details
 
     @property
     def effective_departure(self) -> str | None:
@@ -190,6 +192,7 @@ class TrainService:
             "coaches": self.coaches,
             "usual_coaches": self.usual_coaches,
             "is_short_formed": self.is_short_formed,
+            "inbound": self.inbound.to_dict() if self.inbound else None,
             "operator": self.operator,
             "is_cancelled": self.is_cancelled,
             "status_text": self.status_text,
@@ -222,6 +225,7 @@ class TrainService:
             platform=str(data["platform"]) if data.get("platform") is not None else None,
             coaches=coaches,
             usual_coaches=data.get("usual_coaches"),
+            inbound=_inbound_from(data.get("inbound")),
             operator=str(data.get("operator") or ""),
             rsid=data.get("rsid"),
             is_cancelled=bool(data.get("is_cancelled", False)),
@@ -538,4 +542,58 @@ class JourneyState:
             last_connecting_platform_notified=data.get("last_connecting_platform_notified"),
             sent_short_form_alerts=set(data.get("sent_short_form_alerts") or []),
             notification_log=list(data.get("notification_log") or [])[-20:],
+        )
+
+@dataclass(slots=True)
+class Association:
+    """A Darwin link from a service to another service, at one of its locations."""
+
+    category: str  # Join, Divide, Linked-From or Linked-To
+    rid: str  # RID of the associated service
+    headcode: str
+    at_crs: str  # Location where the link applies
+    is_cancelled: bool = False
+
+
+def _inbound_from(raw: Any) -> InboundLink | None:
+    return InboundLink.from_dict(raw) if isinstance(raw, dict) else None
+
+
+@dataclass(slots=True)
+class InboundLink:
+    """The earlier working that feeds a train, and how late it is at the link point."""
+
+    category: str
+    headcode: str
+    origin_name: str
+    at_crs: str
+    scheduled: str | None = None  # HH:MM at at_crs
+    expected: str | None = None  # HH:MM (actual or forecast) at at_crs
+    lateness_sec: int | None = None  # Signed seconds vs schedule at at_crs
+    is_cancelled: bool = False
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "category": self.category,
+            "headcode": self.headcode,
+            "origin_name": self.origin_name,
+            "at_crs": self.at_crs,
+            "scheduled": self.scheduled,
+            "expected": self.expected,
+            "lateness_sec": self.lateness_sec,
+            "is_cancelled": self.is_cancelled,
+        }
+
+    @classmethod
+    def from_dict(cls, data: dict[str, Any]) -> InboundLink:
+        late = data.get("lateness_sec")
+        return cls(
+            category=str(data.get("category") or ""),
+            headcode=str(data.get("headcode") or ""),
+            origin_name=str(data.get("origin_name") or ""),
+            at_crs=str(data.get("at_crs") or ""),
+            scheduled=data.get("scheduled"),
+            expected=data.get("expected"),
+            lateness_sec=int(late) if isinstance(late, int) else None,
+            is_cancelled=bool(data.get("is_cancelled")),
         )
