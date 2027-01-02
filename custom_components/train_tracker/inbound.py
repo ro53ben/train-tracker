@@ -5,8 +5,14 @@ from __future__ import annotations
 from datetime import datetime
 from typing import Any, Protocol
 
+from homeassistant.core import HomeAssistant
+from homeassistant.helpers.storage import Store
+
+from .const import DOMAIN
 from .models import InboundLink, TrainService
 
+_LOG_KEY = f"{DOMAIN}_inbound_log"
+_KEEP_DAYS = 8
 WATCHED_MINUTES = ("20", "50")  # xx20 and xx50 departures
 WATCHED_FROM_HOUR = 17  # evening only
 # Darwin links where another working arrives to form this train. The meaning of
@@ -31,8 +37,9 @@ def _is_watched(service: TrainService, origin_crs: str, via_crs: str) -> bool:
 class InboundFinder:
     """Attaches the inbound working to watched departures, looking each one up once a day."""
 
-    def __init__(self, client: _DetailsSource) -> None:
+    def __init__(self, client: _DetailsSource, log: InboundLog | None = None) -> None:
         self._client = client
+        self._log = log
         self._day: str | None = None
         self._cache: dict[str, InboundLink | None] = {}
 
@@ -55,6 +62,8 @@ class InboundFinder:
             if service.service_id not in self._cache:
                 self._cache[service.service_id] = await self._async_resolve(service, origin_crs)
             service.inbound = self._cache[service.service_id]
+            if self._log is not None:
+                await self._log.async_record(now, service, service.inbound)
 
     async def _async_resolve(self, service: TrainService, origin_crs: str) -> InboundLink | None:
         details = await self._client.async_get_service_details(
@@ -90,3 +99,52 @@ class InboundFinder:
             lateness_sec=point.lateness_sec if point else None,
             is_cancelled=bool(inbound and inbound.is_cancelled),
         )
+
+
+class InboundLog:
+    """Each day's inbound result for every watched train, shared by every commuter."""
+
+    def __init__(self, hass: HomeAssistant) -> None:
+        self._store: Store[dict[str, dict[str, dict[str, Any]]]] = Store(hass, 1, _LOG_KEY)
+        self._data: dict[str, dict[str, dict[str, Any]]] | None = None
+
+    async def _async_data(self) -> dict[str, dict[str, dict[str, Any]]]:
+        if self._data is None:
+            self._data = await self._store.async_load() or {}
+        return self._data
+
+    async def async_record(
+        self, now: datetime, service: TrainService, link: InboundLink | None
+    ) -> None:
+        """Keep each watched train's first result of the day, so restarts don't overwrite it."""
+        data = await self._async_data()
+        day = now.date().isoformat()
+        trains = data.setdefault(day, {})
+        key = f"{service.origin_crs}|{service.std}|{service.destination_crs}"
+        if key in trains:
+            return
+        trains[key] = {
+            "train": f"{service.origin_crs} {service.std} to {service.destination_crs}",
+            "inbound": link.to_dict() if link else None,
+            "checked_at": now.strftime("%H:%M"),
+        }
+        for old in sorted(data)[:-_KEEP_DAYS]:
+            del data[old]
+        await self._store.async_save(data)
+
+    async def async_snapshot(self) -> list[dict[str, Any]]:
+        """Newest day first, for the Learning tab."""
+        data = await self._async_data()
+        return [
+            {
+                "date": day,
+                "trains": sorted(data[day].values(), key=lambda t: t["checked_at"]),
+            }
+            for day in sorted(data, reverse=True)
+        ]
+
+
+def get_inbound_log(hass: HomeAssistant) -> InboundLog:
+    if _LOG_KEY not in hass.data:
+        hass.data[_LOG_KEY] = InboundLog(hass)
+    return hass.data[_LOG_KEY]

@@ -53,7 +53,9 @@ from .delay_repay import (
     async_load_delay_repay_log,
     async_mark_delay_repay_claimed,
 )
+from .inbound import get_inbound_log
 from .rail_api import RailApiError
+from .train_lengths import get_train_lengths
 
 
 def _get_coordinators(hass: HomeAssistant) -> dict[str, TrainTrackerCoordinator]:
@@ -115,6 +117,7 @@ def async_register_websocket_api(hass: HomeAssistant) -> None:
     websocket_api.async_register_command(hass, ws_delay_repay_add)
     websocket_api.async_register_command(hass, ws_delay_repay_mark_claimed)
     websocket_api.async_register_command(hass, ws_live_departures)
+    websocket_api.async_register_command(hass, ws_learning)
 
 
 @websocket_api.websocket_command(
@@ -568,4 +571,21 @@ async def ws_live_departures(
     connection.send_result(
         msg["id"],
         {"services": [svc.to_board_dict() for svc in services]},
+    )
+
+
+@websocket_api.websocket_command({vol.Required("type"): "train_tracker/learning"})
+@websocket_api.async_response
+async def ws_learning(
+    hass: HomeAssistant,
+    connection: websocket_api.ActiveConnection,
+    msg: dict[str, Any],
+) -> None:
+    """Read-only view of what Train Tracker has learnt: usual train lengths and inbound links."""
+    connection.send_result(
+        msg["id"],
+        {
+            "train_lengths": await get_train_lengths(hass).async_snapshot(),
+            "inbound_log": await get_inbound_log(hass).async_snapshot(),
+        },
     )

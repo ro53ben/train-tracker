@@ -57,6 +57,8 @@ class TrainTrackerPanel extends HTMLElement {
     this._pollTimer = null;
     // Live Trains tab state
     this._liveMode = false;
+    this._learningMode = false;
+    this._learning = null;
     this._liveText = { from: "", to: "" };
     this._liveTyping = null; // "from" or "to" while its suggestions are showing
     this._liveRequest = null; // the search in progress, if any
@@ -275,7 +277,12 @@ class TrainTrackerPanel extends HTMLElement {
         <span>🔍 Live Trains</span>
       </button>
     `;
-    return `<div class="commuter-bar">${pills}${liveBtn}</div>`;
+    const learnBtn = `
+      <button class="commuter-pill ${this._learningMode ? "active" : ""}" data-learning="1">
+        <span>Learning</span>
+      </button>
+    `;
+    return `<div class="commuter-bar">${pills}${liveBtn}${learnBtn}</div>`;
   }
 
   _formatMargin(sec) {
@@ -720,6 +727,86 @@ class TrainTrackerPanel extends HTMLElement {
           </button>`
       )
       .join("");
+  }
+
+  async _openLearning() {
+    this._learningMode = true;
+    this._liveMode = false;
+    this._learning = null;
+    this._render();
+    try {
+      this._learning = await this._hass.callWS({ type: "train_tracker/learning" });
+    } catch (err) {
+      this._learning = { error: err?.message || String(err) };
+    }
+    if (this._learningMode) this._render();
+  }
+
+  _renderLearning() {
+    const data = this._learning;
+    if (!data) return `<div class="card empty">Loading what Train Tracker has learnt.</div>`;
+    if (data.error) {
+      return `<div class="card empty">Could not load learning data: ${this._escape(data.error)}</div>`;
+    }
+
+    const lengths = data.train_lengths || [];
+    const lengthRows = lengths.length
+      ? lengths
+          .map((t) => {
+            const usual = t.usual_coaches
+              ? `${t.usual_coaches} coaches`
+              : `not yet (${t.days_seen} of 3 days)`;
+            const history = Object.entries(t.history)
+              .map(([day, coaches]) => `${day.slice(5)}: ${coaches}`)
+              .join(" · ");
+            return `
+              <div class="learn-row">
+                <div><strong>${this._escape(t.train)}</strong> <span class="pill-route">${this._escape(t.day_type)}</span></div>
+                <div>Usual: ${this._escape(usual)}</div>
+                <div class="learn-hist">${this._escape(history)}</div>
+              </div>`;
+          })
+          .join("")
+      : `<div class="learn-hist">Nothing learnt yet. It starts with the trains on your routes.</div>`;
+
+    const days = data.inbound_log || [];
+    const logRows = days.length
+      ? days
+          .map((d) => {
+            const trains = d.trains
+              .map((t) => {
+                const inb = t.inbound;
+                let text = "no link found";
+                if (inb) {
+                  const from = inb.origin_name ? ` from ${inb.origin_name}` : "";
+                  let status;
+                  if (inb.is_cancelled) status = "cancelled";
+                  else if (inb.lateness_sec == null) status = inb.expected || "no update";
+                  else if (inb.lateness_sec > 60) status = `${Math.round(inb.lateness_sec / 60)} min late`;
+                  else status = "on time";
+                  text = `${inb.headcode || "train"}${from} at ${inb.at_crs}, ${status}`;
+                }
+                return `
+                  <div class="learn-row">
+                    <div><strong>${this._escape(t.train)}</strong> <span class="learn-hist">checked ${this._escape(t.checked_at)}</span></div>
+                    <div>${this._escape(text)}</div>
+                  </div>`;
+              })
+              .join("");
+            return `<div class="learn-day"><div class="learn-date">${this._escape(d.date)}</div>${trains}</div>`;
+          })
+          .join("")
+      : `<div class="learn-hist">No inbound checks recorded yet.</div>`;
+
+    return `
+      <section class="card learn-card">
+        <h3 class="lt-heading">Train lengths learnt</h3>
+        ${lengthRows}
+      </section>
+      <section class="card learn-card">
+        <h3 class="lt-heading">Inbound checks (last 8 days)</h3>
+        ${logRows}
+      </section>`;
   }
 
   _renderLiveTrains() {
@@ -1437,6 +1524,14 @@ class TrainTrackerPanel extends HTMLElement {
           cursor: pointer;
         }
         .cc-copied { color: var(--success-color, #4caf50); border-color: var(--success-color, #4caf50); }
+        /* Learning */
+        .learn-card { margin-bottom: 12px; }
+        .learn-row { padding: 6px 0; border-bottom: 1px solid var(--divider-color, #333); font-size: 0.9rem; }
+        .learn-row:last-child { border-bottom: 0; }
+        .learn-hist { font-size: 0.78rem; color: var(--secondary-text-color, #aaa); }
+        .learn-day { margin-bottom: 10px; }
+        .learn-date { font-weight: 600; margin-bottom: 4px; }
+
         /* Live Trains */
         .lt-card { position: relative; }
         .lt-heading { margin: 0 0 12px; font-size: 1rem; font-weight: 600; }
@@ -1654,7 +1749,7 @@ class TrainTrackerPanel extends HTMLElement {
 
         ${this._renderActiveJourney(journey)}
 
-        <div class="tabs" ${this._liveMode ? "hidden" : ""}>
+        <div class="tabs" ${this._liveMode || this._learningMode ? "hidden" : ""}>
           <button
             class="tab-btn ${this._direction === "outbound" ? "active" : ""}"
             data-direction="outbound"
@@ -1670,14 +1765,16 @@ class TrainTrackerPanel extends HTMLElement {
         </div>
 
         ${
-          this._liveMode
+          this._learningMode
+            ? this._renderLearning()
+            : this._liveMode
             ? this._renderLiveTrains()
             : this._loading
             ? `<div class="card empty">Loading live rail data…</div>`
             : this._renderOptions(rec, journey)
         }
 
-        ${this._liveMode ? "" : this._renderLog(journey)}
+        ${this._liveMode || this._learningMode ? "" : this._renderLog(journey)}
         <div class="dr-section-host">${(() => { try { return this._renderDelayRepay(); } catch(e) { console.error("[TrainTracker] delay repay render error:", e); return ""; } })()}</div>
       </main>
       ${this._renderSettingsModal()}
@@ -1696,6 +1793,7 @@ class TrainTrackerPanel extends HTMLElement {
         this._selectedEntryId = btn.getAttribute("data-entry-id");
         window.localStorage.setItem("train_tracker_entry_id", this._selectedEntryId);
         this._liveMode = false;
+        this._learningMode = false;
         this._fetchState();
       });
     });
@@ -1705,8 +1803,14 @@ class TrainTrackerPanel extends HTMLElement {
     if (liveBtn) {
       liveBtn.addEventListener("click", () => {
         this._liveMode = true;
+        this._learningMode = false;
         this._render();
       });
+    }
+
+    const learnBtn = this.shadowRoot.querySelector("[data-learning]");
+    if (learnBtn) {
+      learnBtn.addEventListener("click", () => this._openLearning());
     }
 
     // Wire up buttons

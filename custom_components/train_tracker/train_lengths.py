@@ -5,6 +5,7 @@ from __future__ import annotations
 from collections import Counter
 from collections.abc import Iterable
 from datetime import datetime, timedelta
+from typing import Any
 
 from homeassistant.core import HomeAssistant
 from homeassistant.helpers.storage import Store
@@ -59,6 +60,27 @@ class TrainLengths:
             cutoff = (now - _FORGET_AFTER).date().isoformat()
             self._seen = {key: days for key, days in self._seen.items() if max(days) >= cutoff}
             await self._store.async_save(self._seen)
+
+
+    async def async_snapshot(self) -> list[dict[str, Any]]:
+        """Read-only summary of what has been learnt, for the Learning tab."""
+        if self._seen is None:
+            self._seen = await self._store.async_load() or {}
+        rows: list[dict[str, Any]] = []
+        for key, days in sorted(self._seen.items()):
+            board, std, destination, day_type = key.split("|")
+            counts = Counter(days.values())
+            usual = max(counts, key=lambda c: (counts[c], c)) if len(days) >= _MIN_DAYS else None
+            rows.append(
+                {
+                    "train": f"{board} {std} to {destination}",
+                    "day_type": day_type,
+                    "days_seen": len(days),
+                    "usual_coaches": usual,
+                    "history": dict(sorted(days.items())),
+                }
+            )
+        return rows
 
 
 def get_train_lengths(hass: HomeAssistant) -> TrainLengths:
