@@ -1747,7 +1747,7 @@ class TrainTrackerPanel extends HTMLElement {
         ${this._renderCommuterSwitcher()}
         ${this._error ? `<div class="alert-banner alert-danger">${this._escape(this._error)}</div>` : ""}
 
-        ${this._renderActiveJourney(journey)}
+        ${this._learningMode ? "" : this._renderActiveJourney(journey)}
 
         <div class="tabs" ${this._liveMode || this._learningMode ? "hidden" : ""}>
           <button
